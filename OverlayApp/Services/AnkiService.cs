@@ -67,11 +67,19 @@ namespace OverlayApp.Services
                 var json = JsonConvert.SerializeObject(payload);
                 var content = new StringContent(json, Encoding.UTF8, "application/json");
                 var response = await _client.PostAsync(ANKI_URL, content);
-                var result = await response.Content.ReadAsStringAsync();
-                if (result.Contains("null")) return null;
-                return "Error storing image";
+                var resultJson = await response.Content.ReadAsStringAsync();
+
+                // Robust check for error field
+                var obj = JObject.Parse(resultJson);
+                // "error" is null on success
+                if (obj["error"]?.Type == JTokenType.Null) return null; 
+                
+                return obj["error"]?.ToString() ?? "Unknown Anki Error";
             }
-            catch { return "Network Error"; }
+            catch (Exception ex) 
+            { 
+                return "Network Error: " + ex.Message; 
+            }
         }
 
         public async Task<string> AddNote(string deckName, string modelName, Dictionary<string, object> fields, List<string> tags)
@@ -144,6 +152,5 @@ namespace OverlayApp.Services
                 return new List<long>();
             }
         }
-
     }
 }

@@ -72,35 +72,33 @@ namespace OverlayApp.Services
         }
 
         // Recursive walker to find "sense-group" divs
-        private static void FindSenseGroups(JToken token, List<JToken> results)
+        private static void FindSenseGroups(JToken? token, List<JToken> results)
         {
+            if (token == null) return;
             if (token is JArray arr) { foreach (var c in arr) FindSenseGroups(c, results); return; }
             if (token is not JObject obj) return;
 
-            // Check if this object is a sense-group wrapper
             string type = obj["data"]?["content"]?.ToString() ?? "";
             if (type == "sense-group")
             {
                 results.Add(obj);
-                // Don't recurse inside a sense-group looking for other sense-groups
-                // (unless you want nested senses, but usually we want the top level)
                 return;
             }
 
-            // Recurse
             if (obj["content"] != null) FindSenseGroups(obj["content"], results);
         }
 
-        // Look for "part-of-speech-info" inside a specific group
-        private static void FindTags(JToken token, List<string> tags)
+        private static void FindTags(JToken? token, List<string> tags)
         {
+            if (token == null) return;
             if (token is JArray arr) { foreach (var c in arr) FindTags(c, tags); return; }
             if (token is not JObject obj) return;
 
             string type = obj["data"]?["content"]?.ToString() ?? "";
             if (type == "part-of-speech-info")
             {
-                tags.Add(GetPlainString(obj["content"]));
+                string s = GetPlainString(obj["content"]);
+                if (!string.IsNullOrEmpty(s)) tags.Add(s);
             }
             else if (obj["content"] != null)
             {
@@ -108,22 +106,19 @@ namespace OverlayApp.Services
             }
         }
 
-        // Look for "glossary" inside a specific group
-        private static void FindDefinitions(JToken token, List<string> defs)
+        private static void FindDefinitions(JToken? token, List<string> defs)
         {
+            if (token == null) return;
             if (token is JArray arr) { foreach (var c in arr) FindDefinitions(c, defs); return; }
             if (token is not JObject obj) return;
 
             string type = obj["data"]?["content"]?.ToString() ?? "";
-
             if (type == "glossary")
             {
-                // Glossaries contain <li> items usually
                 if (obj["content"] is JArray items)
                 {
                     foreach (var item in items)
                     {
-                        // Check if it's an LI tag or just text
                         string text = GetPlainString(item);
                         if (!string.IsNullOrWhiteSpace(text)) defs.Add(text);
                     }
@@ -140,19 +135,17 @@ namespace OverlayApp.Services
             }
         }
 
-        private static void FindExamples(JToken token, List<(string, string)> examples)
+        private static void FindExamples(JToken? token, List<(string, string)> examples)
         {
+            if (token == null) return;
             if (token is JArray arr) { foreach (var c in arr) FindExamples(c, examples); return; }
             if (token is not JObject obj) return;
 
             string type = obj["data"]?["content"]?.ToString() ?? "";
-
             if (type == "example-sentence")
             {
                 string jp = "";
                 string en = "";
-
-                // Examples usually have two parts: A (JP) and B (EN)
                 if (obj["content"] is JArray parts)
                 {
                     foreach (var p in parts)
@@ -162,7 +155,6 @@ namespace OverlayApp.Services
                         if (pType == "example-sentence-b") en = GetPlainString(p);
                     }
                 }
-
                 if (!string.IsNullOrEmpty(jp)) examples.Add((jp, en));
             }
             else if (obj["content"] != null)

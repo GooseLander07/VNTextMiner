@@ -1,6 +1,7 @@
-using System;
 using System.Collections.Generic;
 using System.IO;
+using System;
+using System.Linq;
 using NMeCab;
 using OverlayApp.Models;
 
@@ -8,91 +9,129 @@ namespace OverlayApp.Services
 {
     public class TextAnalyzer
     {
-        private MeCabTagger _tagger;
+        private MeCabTagger? _tagger;
+        private JlptService _jlptService; // New Service
+        private readonly List<char> _punctuation = new List<char> {
+            '。', '、', '「', '」', '（', '）', '！', '？', '…', ' ', '　',
+            '・', '”', '“', '『', '』'
+        };
 
         public TextAnalyzer()
         {
-            // 1. Get the Absolute Path to 'dic/ipadic'
-            string baseDir = AppDomain.CurrentDomain.BaseDirectory;
-            string dicPath = Path.Combine(baseDir, "dic", "ipadic");
-
-            // 2. Sanity Check
-            if (!Directory.Exists(dicPath))
-            {
-                throw new DirectoryNotFoundException($"Dictionary folder missing at:\n{dicPath}");
-            }
-
-            // 3. THE FIX: Pass ONLY the Path
-            // The error showed that MeCab treats the input string as the directory.
-            // So we give it exactly that. No "-d", no "-r", no quotes.
-            // We just ensure backslashes are valid.
-
-            // Using Forward Slashes is safest for cross-compatibility in C++ libs
-            string mecabArg = dicPath.Replace("\\", "/");
-
             try
             {
-                _tagger = MeCabTagger.Create(mecabArg);
+                string baseDir = AppContext.BaseDirectory;
+
+                // 1. Init MeCab
+                string dicPath = Path.Combine(baseDir, "dic", "ipadic");
+                if (!Directory.Exists(dicPath)) dicPath = Path.Combine(baseDir, "dic");
+
+                if (Directory.Exists(dicPath)) _tagger = MeCabTagger.Create(dicPath);
+                else _tagger = MeCabTagger.Create();
+
+                // 2. Init JLPT DB
+                _jlptService = new JlptService();
             }
-            catch (Exception ex)
-            {
-                // If that fails, we try one desperate fallback: empty string
-                // This forces MeCab to look in default locations (registry/current dir)
-                try
-                {
-                    _tagger = MeCabTagger.Create("");
-                }
-                catch
-                {
-                    throw new Exception($"MeCab initialization failed. It rejected path: {mecabArg}\nError: {ex.Message}");
-                }
-            }
+            catch { _tagger = null; _jlptService = new JlptService(); }
         }
 
         public List<Token> Analyze(string text)
         {
-            var tokens = new List<Token>();
-            if (string.IsNullOrWhiteSpace(text)) return tokens;
+            if (_tagger == null || string.IsNullOrWhiteSpace(text))
+                return new List<Token> { new Token { Surface = "MeCab Error", IsWord = false } };
 
+            var tokens = new List<Token>();
             var nodes = _tagger.Parse(text);
 
             foreach (var node in nodes)
             {
-                bool isBos = node.Stat == MeCabNodeStat.Bos;
-                bool isEos = node.Stat == MeCabNodeStat.Eos;
+                if (node.Stat == MeCabNodeStat.Bos || node.Stat == MeCabNodeStat.Eos) continue;
+                if (string.IsNullOrEmpty(node.Surface)) continue;
 
-                if (!isBos && !isEos)
+                string[] features = node.Feature?.Split(',') ?? Array.Empty<string>();
+                string surface = node.Surface;
+                string originalForm = features.Length > 6 ? features[6] : surface;
+                string reading = features.Length > 7 ? features[7] : surface;
+                string pos = features.Length > 0 ? features[0] : "";
+
+                if (originalForm == "*") originalForm = surface;
+
+                var t = new Token
                 {
-                    string featureStr = node.Feature?.ToString() ?? "";
-                    string[] features = featureStr.Split(',');
+                    Surface = surface,
+                    OriginalForm = originalForm,
+                    Reading = reading,
+                    PartOfSpeech = pos,
+                    IsWord = !_punctuation.Contains(surface[0])
+                };
 
-                    var token = new Token
-                    {
-                        Surface = node.Surface,
-                        PartOfSpeech = features.Length > 0 ? features[0] : "Unknown",
-                        IsWord = features.Length > 0 && features[0] != "記号"
-                    };
+                // --- NEW LOOKUP ---
+                if (t.IsWord)
+                {
+                    // Check Dictionary Form First
+                    int lvl = _jlptService.GetLevel(t.OriginalForm);
 
-                    if (features.Length > 6)
-                    {
-                        string root = features[6];
-                        token.OriginalForm = (root == "*") ? node.Surface : root;
-                    }
-                    else
-                    {
-                        token.OriginalForm = node.Surface;
-                    }
+                    // If not found, check Surface
+                    if (lvl == 0) lvl = _jlptService.GetLevel(t.Surface);
 
-                    if (features.Length > 7)
-                    {
-                        token.Reading = features[7];
-                    }
-
-                    tokens.Add(token);
+                    t.JlptLevel = lvl;
                 }
+
+                tokens.Add(t);
             }
 
-            return tokens;
+            return PostProcessTokens(tokens);
+        }
+
+        private List<Token> PostProcessTokens(List<Token> originalTokens)
+        {
+            // ... (Keep existing PostProcessTokens logic EXACTLY as it was in previous step) ...
+            // Re-pasting for safety:
+            if (originalTokens.Count < 2) return originalTokens;
+
+            var processedTokens = new List<Token>();
+            var suffixesToMerge = new HashSet<string> {
+                "ない", "ず", "ぬ", "ん", "まい", "ます", "です", "た", "だ",
+                "う", "よう", "たい", "たがる", "れる", "られる", "せる", "させる",
+                "て", "で", "ば", "たり", "だり"
+            };
+
+            for (int i = 0; i < originalTokens.Count; i++)
+            {
+                var currentToken = originalTokens[i];
+
+                while (i + 1 < originalTokens.Count)
+                {
+                    var nextToken = originalTokens[i + 1];
+
+                    bool isBaseMergeable = currentToken.PartOfSpeech.Contains("動詞") ||
+                                           currentToken.PartOfSpeech.Contains("形容詞") ||
+                                           currentToken.PartOfSpeech.Contains("助動詞");
+
+                    bool isNextAux = nextToken.PartOfSpeech.Contains("助動詞");
+                    bool isNextParticle = nextToken.PartOfSpeech.Contains("助詞") && suffixesToMerge.Contains(nextToken.OriginalForm);
+                    bool isTargetSuffix = (isNextAux || isNextParticle) && suffixesToMerge.Contains(nextToken.OriginalForm);
+
+                    if (isBaseMergeable && isTargetSuffix)
+                    {
+                        var mergedToken = new Token
+                        {
+                            Surface = currentToken.Surface + nextToken.Surface,
+                            Reading = currentToken.Reading + nextToken.Reading,
+                            PartOfSpeech = currentToken.PartOfSpeech,
+                            IsWord = true,
+                            OriginalForm = currentToken.OriginalForm,
+                            JlptLevel = currentToken.JlptLevel // Keep root level
+                        };
+
+                        currentToken = mergedToken;
+                        i++;
+                    }
+                    else break;
+                }
+                processedTokens.Add(currentToken);
+            }
+            return processedTokens;
         }
     }
 }

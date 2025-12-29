@@ -1,7 +1,7 @@
 ﻿using System.Collections.Generic;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
-using System.Windows.Documents; // FlowDocument
+using System.Windows.Documents;
 using Newtonsoft.Json.Linq;
 
 namespace OverlayApp.Models
@@ -12,6 +12,9 @@ namespace OverlayApp.Models
         public string Reading { get; set; } = "";
         public int Score { get; set; } = 0;
         public bool IsPriority => Score >= 1000;
+
+        // --- NEW: Store the individual tokens that make up this entry ---
+        public List<Token> SubTokens { get; set; } = new List<Token>();
 
         private FlowDocument? _definitionDocument;
         public FlowDocument? DefinitionDocument

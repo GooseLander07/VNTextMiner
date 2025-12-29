@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
     VNTextMiner Auto-Installer
-    Downloads app/dicts, installs dependencies, and creates Desktop + Start Menu shortcuts.
+    Downloads app, dictionaries, and JLPT data.
 #>
 
 $ErrorActionPreference = "Stop"
@@ -10,15 +10,15 @@ $installDir = "$env:LOCALAPPDATA\$appName"
 $desktop = [Environment]::GetFolderPath("Desktop")
 $startMenu = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs"
 
-# --- CONFIGURATION URLS ---
-$urlAppZip   = "https://github.com/GooseLander07/VNTextMiner/releases/download/v1.1.0/VNTextMiner_v1.1.0.zip"
+$urlAppZip   = "https://github.com/GooseLander07/VNTextMiner/releases/download/v1.2.0/VNTextMiner_v1.2.0.zip"
 $urlMeCabDic = "https://github.com/GooseLander07/VNTextMiner/releases/download/v1.1.0/NMeCab-dic.zip" 
 $urlJitendex = "https://github.com/GooseLander07/VNTextMiner/releases/download/v1.1.0/jitendex.zip" 
+$urlJlptCsv  = "https://github.com/GooseLander07/VNTextMiner/releases/download/v1.2.0/jlpt.csv"
 
 Write-Host "=== VNTextMiner Installer ===" -ForegroundColor Cyan
 
 # 1. Check .NET 8
-Write-Host "[1/5] Checking for .NET 8..."
+Write-Host "[1/6] Checking for .NET 8..."
 try {
     dotnet --list-runtimes | Select-String "Microsoft.WindowsDesktop.App 8." > $null
     Write-Host "   -> .NET 8 found." -ForegroundColor Green
@@ -29,12 +29,12 @@ try {
 }
 
 # 2. Prepare Directory
-Write-Host "[2/5] Preparing Installation Directory: $installDir"
+Write-Host "[2/6] Preparing Installation Directory: $installDir"
 if (Test-Path $installDir) { Remove-Item -Path $installDir -Recurse -Force }
 New-Item -Path $installDir -ItemType Directory | Out-Null
 
 # 3. Download & Install App
-Write-Host "[3/5] Downloading App..."
+Write-Host "[3/6] Downloading App..."
 try {
     Invoke-WebRequest -Uri $urlAppZip -OutFile "$installDir\app.zip"
     Expand-Archive -Path "$installDir\app.zip" -DestinationPath $installDir -Force
@@ -46,7 +46,7 @@ try {
 }
 
 # 4. Download Dictionaries
-Write-Host "[4/5] Downloading Dictionaries..."
+Write-Host "[4/6] Downloading Dictionaries..."
 
 # A. Jitendex
 Write-Host "   -> Downloading Jitendex..."
@@ -56,35 +56,36 @@ try {
     Write-Warning "   -> Failed to download Jitendex."
 }
 
-# B. MeCab Dictionary (FIXED CLEANUP)
+# B. MeCab Dictionary
 Write-Host "   -> Setting up MeCab Dictionary..."
 $dicDir = "$installDir\dic"
 New-Item -Path $dicDir -ItemType Directory -Force | Out-Null
 
 try {
     $zipPath = "$dicDir\mecab-dic.zip"
-    
-    # 1. Download
     Invoke-WebRequest -Uri $urlMeCabDic -OutFile $zipPath
-    
-    # 2. Extract into 'dic' folder
     Expand-Archive -Path $zipPath -DestinationPath $dicDir -Force
-    
-    # 3. CLEANUP: Delete the zip file immediately
-    if (Test-Path $zipPath) {
-        Remove-Item -Path $zipPath -Force
-        Write-Host "   -> Cleaned up mecab-dic.zip" -ForegroundColor DarkGray
-    }
+    if (Test-Path $zipPath) { Remove-Item -Path $zipPath -Force }
 } catch {
     Write-Warning "   -> Failed to download MeCab Dictionary."
 }
 
-# 5. Create Shortcuts (Desktop + Start Menu)
-Write-Host "[5/5] Creating Shortcuts..."
+# 5. Download JLPT Data (NEW)
+Write-Host "[5/6] Downloading JLPT Data..."
+try {
+    # Save directly to root (JlptService will find it there)
+    Invoke-WebRequest -Uri $urlJlptCsv -OutFile "$installDir\jlpt.csv"
+    Write-Host "   -> JLPT CSV downloaded." -ForegroundColor Green
+} catch {
+    Write-Warning "   -> Failed to download jlpt.csv. Visual indicators might not work."
+}
+
+# 6. Create Shortcuts
+Write-Host "[6/6] Creating Shortcuts..."
 try {
     $exePath = "$installDir\OverlayApp.exe"
     
-    # Handle potential subfolder nesting from zip
+    # Handle nesting
     if (-not (Test-Path $exePath)) {
         $subItems = Get-ChildItem -Path $installDir -Directory
         if ($subItems.Count -eq 1) {
@@ -92,6 +93,11 @@ try {
             if (Test-Path $subPath) {
                 $exePath = $subPath
                 $installDir = "$installDir\" + $subItems[0].Name
+                
+                # Move JLPT CSV to new inner root if necessary
+                if (Test-Path "$installDir\..\jlpt.csv") {
+                    Move-Item "$installDir\..\jlpt.csv" "$installDir\jlpt.csv"
+                }
             }
         }
     }
@@ -99,14 +105,12 @@ try {
     if (Test-Path $exePath) {
         $wshShell = New-Object -ComObject WScript.Shell
 
-        # Create Desktop Shortcut
         $shortcutDesktop = $wshShell.CreateShortcut("$desktop\$appName.lnk")
         $shortcutDesktop.TargetPath = $exePath
         $shortcutDesktop.WorkingDirectory = $installDir
         $shortcutDesktop.IconLocation = "$exePath,0"
         $shortcutDesktop.Save()
 
-        # Create Start Menu Shortcut
         $shortcutStart = $wshShell.CreateShortcut("$startMenu\$appName.lnk")
         $shortcutStart.TargetPath = $exePath
         $shortcutStart.WorkingDirectory = $installDir

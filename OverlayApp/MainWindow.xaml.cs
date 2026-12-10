@@ -1,494 +1,827 @@
-﻿using OverlayApp.Models;
+using OverlayApp.Models;
 using OverlayApp.Services;
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
-using System.Drawing.Imaging;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Runtime.InteropServices;
-using System.Runtime.Versioning;
-using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Documents;
+using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Interop;
-using System.Windows.Media;
 using System.Windows.Threading;
 
 namespace OverlayApp
 {
     public class FieldMapViewModel
     {
-        public string FieldName { get; set; } = "";
-        public string SelectedToken { get; set; } = "";
-        public List<string> AvailableTokens { get; } = new List<string>
+        public string FieldName { get; init; } = "";
+        private string _selectedToken = "";
+        public string SelectedToken
         {
-            "", "{expression}", "{reading}", "{furigana}", "{furigana-plain}",
-            "{glossary}", "{glossary-brief}", "{sentence}", "{sentence-furigana}",
-            "{screenshot}", "{clipboard-text}", "{url}", "{pitch-accents}",
-            "{frequencies}", "{part-of-speech}", "{audio}"
+            get => _selectedToken;
+            set
+            {
+                if (value == null || value == _selectedToken) return;
+                _selectedToken = value;
+                SelectedTokenChanged?.Invoke();
+            }
+        }
+        internal event Action? SelectedTokenChanged;
+        public IReadOnlyList<string> AvailableTokens => SupportedTokens;
+
+        internal static readonly string[] SupportedTokens =
+        {
+            "", "{expression}", "{reading}", "{furigana}", "{furigana-plain}", "{glossary}",
+            "{glossary-brief}", "{sentence}", "{sentence-furigana}", "{screenshot}", "{clipboard-text}",
+            "{url}", "{part-of-speech}"
         };
     }
 
-    [SupportedOSPlatform("windows")]
     public partial class MainWindow : Window
     {
-        // Services
+        private const int WmClipboardUpdate = 0x031D;
+        private readonly DictionaryService _dictService = new();
+        private readonly AnkiService _ankiService = new();
+        private readonly DispatcherTimer _clipboardTimer = new() { Interval = TimeSpan.FromMilliseconds(500) };
+        private readonly HashSet<string> _seenTerms = new(StringComparer.Ordinal);
+        private readonly HashSet<(string, string)> _lookedUpTerms = new();
+        private readonly OcrHistory _ocrHistory = new(OcrHistory.DefaultPath);
+        private readonly List<Token> _highlighted = new();
         private TextAnalyzer? _analyzer;
-        private DictionaryService? _dictService;
-        private AnkiService _ankiService = new AnkiService();
-        private SettingsWindow? _settingsWindow; // Logic separated
-
-        // Hooks & Pollers
+        private JapaneseLookup? _japaneseLookup;
+        private SettingsWindow? _settingsPanel;
+        private LookupWindow? _lookup;
+        private ICollectionView? _historyView;
+        private SentenceEntry? _selectedHistory;
+        private readonly List<SentenceEntry> _pendingHistoryWrites = new();
+        private bool _loadingHistory = true;
         private IntPtr _windowHandle;
-        private IntPtr _nextClipboardViewer;
         private string _lastClipboardText = "";
-        private bool _isPaused = false;
-        private IntPtr _targetGameHandle = IntPtr.Zero;
-        private DispatcherTimer _clipboardPoller;
+        private string _dictionaryStatus = "Loading the dictionary…";
+        private bool _isPaused;
+        private bool _clipboardBusy;
+        private bool _clipboardPending;
+        private bool _lookupInProgress;
+        private bool _gameLookupPending;
+        private bool _addingNote;
+        private bool _closed;
+        private int _lookupVersion;
+        private int _mappingVersion;
+        private string? _ankiMappingError;
 
-        // Data Models
-        public ObservableCollection<FieldMapViewModel> CurrentMappings { get; set; } = new ObservableCollection<FieldMapViewModel>();
-        public ObservableCollection<SentenceEntry> History { get; set; } = new ObservableCollection<SentenceEntry>();
+        public ObservableCollection<FieldMapViewModel> CurrentMappings { get; } = new();
+        public ObservableCollection<SentenceEntry> History { get; } = new();
 
-        // DLL Imports
-        const int WM_DRAWCLIPBOARD = 0x0308;
-        const int WM_CHANGECBCHAIN = 0x0309;
-        [DllImport("User32.dll")] private static extern IntPtr SetClipboardViewer(IntPtr hWndNewViewer);
-        [DllImport("User32.dll")] private static extern bool ChangeClipboardChain(IntPtr hWndRemove, IntPtr hWndNewNext);
-        [DllImport("user32.dll")] private static extern int SendMessage(IntPtr hwnd, int wMsg, IntPtr wParam, IntPtr lParam);
+        [DllImport("user32.dll")] private static extern bool AddClipboardFormatListener(IntPtr hwnd);
+        [DllImport("user32.dll")] private static extern bool RemoveClipboardFormatListener(IntPtr hwnd);
 
         public MainWindow()
         {
-            InitializeComponent();
             ConfigService.Load();
-
-            // Set Initial State from Config
-            UpdateBackgroundOpacity(ConfigService.Current.Opacity);
-            ChkPause.IsChecked = ConfigService.Current.IsPaused;
-            _isPaused = ConfigService.Current.IsPaused;
-
-            // Restore Window Position
-            this.Top = ConfigService.Current.WindowTop;
-            this.Left = ConfigService.Current.WindowLeft;
-            this.Width = ConfigService.Current.WindowWidth;
-            this.Height = ConfigService.Current.WindowHeight;
-
-            // Bind UI
-            TextContainer.ItemsSource = History;
-
-            // Start Back-end
-            Task.Run(() => { try { _analyzer = new TextAnalyzer(); _dictService = new DictionaryService(); } catch { } });
-
-            // Start Backup Poller
-            _clipboardPoller = new DispatcherTimer();
-            _clipboardPoller.Interval = TimeSpan.FromMilliseconds(500);
-            _clipboardPoller.Tick += (s, e) => CheckClipboard();
-            _clipboardPoller.Start();
+            InitializeComponent();
+            var config = ConfigService.Current;
+            ChkPause.IsChecked = config.IsPaused;
+            if (config.WindowHeight >= MinHeight)
+            {
+                Top = config.WindowTop;
+                Left = config.WindowLeft;
+                Width = Math.Max(MinWidth, config.WindowWidth);
+                Height = config.WindowHeight;
+            }
+            else WindowStartupLocation = WindowStartupLocation.CenterScreen;
+            _historyView = CollectionViewSource.GetDefaultView(History);
+            _historyView.Filter = MatchesHistoryFilter;
+            HistoryList.ItemsSource = _historyView;
+            _settingsPanel = new SettingsWindow(this, _ankiService);
+            SettingsTab.Content = _settingsPanel;
+            Activated += (_, _) =>
+            {
+                if (!_selectingRegion) HideGameSurfaceForDashboard();
+            };
+            _clipboardTimer.Tick += (_, _) => CheckClipboard();
+            _dictService.StatusUpdate += status => Dispatcher.BeginInvoke(() => SetDictionaryStatus(status));
         }
 
         private async void Window_Loaded(object sender, RoutedEventArgs e)
         {
-            // Initialize Dictionary
-            if (_dictService != null)
-            {
-                _dictService.StatusUpdate += (msg) => Dispatcher.Invoke(() => StatusText.Text = msg);
-                try { await _dictService.InitializeAsync("jitendex.zip"); StatusText.Text = _isPaused ? "Paused" : "Ready"; }
-                catch { StatusText.Text = "Dict Load Error"; }
-            }
-
-            // Attempt to Load initial mappings (logic is now shared with SettingsWindow)
-            if (!string.IsNullOrEmpty(ConfigService.Current.AnkiModel))
-            {
-                await UpdateFieldMappings(ConfigService.Current.AnkiModel);
-            }
-
-            // Initialize Clipboard Hook
+            Loaded -= Window_Loaded;
             _windowHandle = new WindowInteropHelper(this).Handle;
-            _nextClipboardViewer = SetClipboardViewer(_windowHandle);
             HwndSource.FromHwnd(_windowHandle)?.AddHook(WndProc);
+            if (!AddClipboardFormatListener(_windowHandle)) _clipboardTimer.Start();
+            InitializeGameOverlay();
+            _ = LoadHistoryAsync();
+            SetDictionaryStatus("Loading Japanese dictionaries…");
+            try
+            {
+                var analyzer = Task.Run(() => new TextAnalyzer());
+                var lookup = Task.Run(() =>
+                {
+                    string root = AppContext.BaseDirectory;
+                    return new JapaneseLookup(_dictService, new JlptService(root), new TermMetadata(root));
+                });
+                var dictionary = _dictService.InitializeAsync(Path.Combine(AppContext.BaseDirectory, "jitendex.zip"));
+                _analyzer = await analyzer;
+                _gameFingerprint = null;
+                if (HistoryList.SelectedItem is SentenceEntry) RefreshHistorySelection();
+                await dictionary;
+                _japaneseLookup = await lookup;
+                _gameFingerprint = null;
+                if (HistoryList.SelectedItem is SentenceEntry) RefreshHistorySelection();
+                SetDictionaryStatus(_analyzer.Error == null ? "Ready" : "Ready · Dictionary segmentation");
+            }
+            catch (Exception ex) { SetDictionaryStatus(ex.Message); }
+
+            CheckClipboard();
+            if (!_closed)
+                await UpdateFieldMappings(ConfigService.GetAnkiModel(ConfigService.Current.AnkiDeck));
         }
 
-        // --- PUBLIC METHODS FOR SETTINGS WINDOW ---
-        public void UpdateBackgroundOpacity(double val)
+        private void SetDictionaryStatus(string status)
         {
-            this.Background = new SolidColorBrush(Color.FromArgb((byte)(val * 255), 30, 30, 30));
+            if (_closed) return;
+            _dictionaryStatus = status;
+            StatusText.Text = status;
+            StatusText.ToolTip = StatusText.Text;
         }
 
-        public void SetTargetWindow(IntPtr handle)
+        public async Task<string?> UpdateFieldMappings(string modelName)
         {
-            _targetGameHandle = handle;
-        }
-
-        public async Task UpdateFieldMappings(string modelName)
-        {
+            int version = ++_mappingVersion;
             CurrentMappings.Clear();
-            var fields = await _ankiService.GetModelFields(modelName);
-
-            Dictionary<string, string> savedMap = new Dictionary<string, string>();
-            if (ConfigService.Current.SavedMappings.ContainsKey(modelName))
-                savedMap = ConfigService.Current.SavedMappings[modelName];
-
-            foreach (var field in fields)
+            _ankiMappingError = null;
+            if (modelName == VocabularyCard.ModelName) return null;
+            ConfigService.Current.SavedMappings.TryGetValue(modelName, out var saved);
+            List<string> fields;
+            string? error = null;
+            try { fields = await _ankiService.GetModelFields(modelName); }
+            catch (AnkiConnectException ex)
             {
-                string token = "";
-                if (savedMap.ContainsKey(field))
-                {
-                    token = savedMap[field];
-                }
-                else
-                {
-                    // Smart Auto-Mapping
-                    string f = field.ToLower();
-                    if (f.Contains("word") || f.Contains("expression") || f.Contains("kanji")) token = "{expression}";
-                    else if (f.Contains("reading") || f.Contains("kana")) token = "{reading}";
-                    else if (f.Contains("sentence") || f.Contains("context")) token = "{sentence}";
-                    else if (f.Contains("meaning") || f.Contains("glossary") || f.Contains("def")) token = "{glossary}";
-                    else if (f.Contains("pic") || f.Contains("image") || f.Contains("screen")) token = "{screenshot}";
-                    else if (f.Contains("audio") || f.Contains("sound")) token = "{audio}";
-                    else if (f.Contains("pitch")) token = "{pitch-accents}";
-                    else if (f.Contains("freq")) token = "{frequencies}";
-                    else if (f.Contains("furigana")) token = "{furigana}";
-                }
-                CurrentMappings.Add(new FieldMapViewModel { FieldName = field, SelectedToken = token });
+                error = ex.Message;
+                fields = saved?.Keys.ToList() ?? new List<string>();
             }
+            if (_closed || version != _mappingVersion ||
+                modelName != ConfigService.GetAnkiModel(ConfigService.Current.AnkiDeck)) return null;
+            _ankiMappingError = error;
+
+            var automatic = ChooseAutomaticMappings(fields, saved);
+            foreach (string field in fields)
+            {
+                string token = saved != null && saved.TryGetValue(field, out var savedToken) ? savedToken :
+                    automatic.GetValueOrDefault(field, "");
+                var mapping = new FieldMapViewModel
+                {
+                    FieldName = field,
+                    SelectedToken = FieldMapViewModel.SupportedTokens.Contains(token) ? token : ""
+                };
+                mapping.SelectedTokenChanged += () =>
+                {
+                    if (version != _mappingVersion) return;
+                    ConfigService.Current.SavedMappings[modelName] =
+                        CurrentMappings.ToDictionary(m => m.FieldName, m => m.SelectedToken);
+                    ConfigService.Save();
+                };
+                CurrentMappings.Add(mapping);
+            }
+            return error;
         }
 
-        // --- CLIPBOARD & TEXT ANALYSIS ---
-        private void CheckClipboard()
+        private static Dictionary<string, string> ChooseAutomaticMappings(IEnumerable<string> fields, Dictionary<string, string>? saved)
         {
-            if (_isPaused) return;
-            for (int i = 0; i < 5; i++)
+            var occupied = new HashSet<string>(saved?.Values.Select(FieldRole) ?? Enumerable.Empty<string>());
+            var result = new Dictionary<string, string>();
+            foreach (var field in fields.Where(field => saved?.ContainsKey(field) != true)
+                .OrderByDescending(field => field.Equals("Sentence", StringComparison.OrdinalIgnoreCase) ||
+                    field.Equals("Screenshot", StringComparison.OrdinalIgnoreCase) || field.Equals("Expression", StringComparison.OrdinalIgnoreCase)))
             {
-                try
+                string token = AutoMap(field);
+                if (token != "" && occupied.Add(FieldRole(token))) result[field] = token;
+            }
+            return result;
+        }
+
+        private static string FieldRole(string token) =>
+            token is "{sentence-furigana}" or "{clipboard-text}" ? "{sentence}" : token;
+
+        private static string AutoMap(string field)
+        {
+            string name = field.ToLowerInvariant();
+            if (name.Contains("audio") || name.Contains("pitch") || name.Contains("frequency")) return "";
+            if (name.Contains("pic") || name.Contains("image") || name.Contains("screen")) return "{screenshot}";
+            if (name.Contains("furigana"))
+                return name.Contains("sentence") || name.Contains("context") ? "{sentence-furigana}" : "{furigana}";
+            if (name is "front" or "term" || name.Contains("word") || name.Contains("expression") || name.Contains("kanji")) return "{expression}";
+            if (name.Contains("reading") || name.Contains("kana")) return "{reading}";
+            if (name.Contains("sentence") || name.Contains("context")) return "{sentence}";
+            if (name == "back" || name.Contains("meaning") || name.Contains("glossary") || name.Contains("def")) return "{glossary}";
+            return "";
+        }
+
+        private async void CheckClipboard()
+        {
+            if (_isPaused || _closed) return;
+            if (_clipboardBusy)
+            {
+                _clipboardPending = true;
+                return;
+            }
+            _clipboardBusy = true;
+            try
+            {
+                // Clipboard ownership can briefly outlast the notification.
+                string text = "";
+                for (int attempt = 0; attempt < 4; attempt++)
                 {
-                    if (Clipboard.ContainsText())
-                    {
-                        string text = Clipboard.GetText();
-                        if (!string.IsNullOrWhiteSpace(text) && text != _lastClipboardText)
-                        {
-                            _lastClipboardText = text;
-                            StatusText.Text = "Analyzing...";
-
-                            Task.Run(() =>
-                            {
-                                if (_analyzer == null) return;
-                                var tokens = _analyzer.Analyze(text);
-
-                                Dispatcher.Invoke(() =>
-                                {
-                                    // Add to History (Scrollable Log)
-                                    var newEntry = new SentenceEntry { Tokens = new ObservableCollection<Token>(tokens) };
-                                    History.Add(newEntry);
-                                    if (History.Count > 50) History.RemoveAt(0); // Max history
-
-                                    StatusText.Text = "Ready";
-                                    MainScrollViewer?.ScrollToBottom();
-                                });
-                            });
-                        }
-                        return;
-                    }
+                    try { text = Clipboard.GetText(); break; }
+                    catch (ExternalException) when (attempt < 3) { await Task.Delay(35); }
                 }
-                catch (ExternalException) { Thread.Sleep(20); }
-                catch { return; }
+                if (string.IsNullOrWhiteSpace(text) || text == _lastClipboardText) return;
+                var target = TargetGameHandle;
+                byte[]? screenshot = target != IntPtr.Zero && WindowFactory.GetForegroundWindow() == target
+                    ? ScreenCaptureService.CaptureJpeg(target) : null;
+                var analyzer = _analyzer;
+                var lookup = _japaneseLookup;
+                var tokens = await Task.Run(() => lookup?.Tokenize(text, analyzer) ?? analyzer?.Analyze(text) ?? new List<Token>());
+                if (_closed || _isPaused) return;
+                _lastClipboardText = text;
+                var sentence = new SentenceEntry { Text = text, Screenshot = screenshot, Tokens = new ObservableCollection<Token>(tokens) };
+                RecordSeen(new[] { sentence });
+                History.Insert(0, sentence);
+                UpdateHistoryStatus();
+            }
+            catch (ExternalException) { }
+            catch (Exception ex) { StatusText.Text = ex.Message; }
+            finally
+            {
+                _clipboardBusy = false;
+                if (_clipboardPending)
+                {
+                    _clipboardPending = false;
+                    _ = Dispatcher.BeginInvoke(CheckClipboard);
+                }
             }
         }
 
-        // --- INTERACTION: WORD CLICKS ---
+        private void RecordSeen(IEnumerable<SentenceEntry> sentences)
+        {
+            var terms = sentences.SelectMany(s => s.Tokens).Where(t => t.IsWord).ToList();
+            var thisFrame = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var token in terms)
+                token.WasSeen = _seenTerms.Contains(token.OriginalForm) || !thisFrame.Add(token.OriginalForm);
+            _seenTerms.UnionWith(thisFrame);
+        }
+
         private async void Word_Click(object sender, RoutedEventArgs e)
         {
-            if (_dictService == null || !_dictService.IsLoaded) return;
-            if (sender is not Button btn || btn.Tag is not Token clickedToken) return;
-
-            // 1. Reset Highlights
-            foreach (var s in History) foreach (var t in s.Tokens) t.IsHighlighted = false;
-
-            // 2. Find Sentence Context
-            var sentence = History.FirstOrDefault(s => s.Tokens.Contains(clickedToken));
-            if (sentence == null) return;
-            int startIndex = sentence.Tokens.IndexOf(clickedToken);
-
-            try
+            if (sender is Button { DataContext: Token token } && token.IsWord && _selectedHistory is { } sentence)
             {
-                List<DictionaryEntry> finalResults = new List<DictionaryEntry>();
-                int bestMatchLength = 1;
-                string bestMatchSurface = clickedToken.Surface;
-
-                // 3. Scan for Expressions (Look ahead 5 tokens)
-                for (int length = 5; length >= 1; length--)
-                {
-                    if (startIndex + length > sentence.Tokens.Count) continue;
-
-                    string combinedSurface = "";
-                    var currentTokens = new List<Token>();
-                    for (int i = 0; i < length; i++)
-                    {
-                        var t = sentence.Tokens[startIndex + i];
-                        combinedSurface += t.Surface;
-                        currentTokens.Add(t);
-                    }
-
-                    var exactMatches = await Task.Run(() => _dictService.Lookup(combinedSurface));
-                    if (exactMatches.Count > 0)
-                    {
-                        foreach (var match in exactMatches) match.SubTokens = currentTokens;
-                        finalResults.AddRange(exactMatches);
-                        bestMatchLength = length;
-                        bestMatchSurface = combinedSurface;
-                        break;
-                    }
-                }
-
-                // 4. Highlight Matched Tokens
-                for (int i = 0; i < bestMatchLength; i++)
-                {
-                    sentence.Tokens[startIndex + i].IsHighlighted = true;
-                }
-
-                // 5. Lookup Base Form (if different from expression)
-                // e.g. "Taranai" -> Show "Taru" as well
-                if (clickedToken.OriginalForm != bestMatchSurface)
-                {
-                    var baseMatches = await Task.Run(() => _dictService.Lookup(clickedToken.OriginalForm));
-                    if (baseMatches.Count > 0)
-                    {
-                        // Filter duplicates
-                        var distinctBase = baseMatches.Where(b => !finalResults.Any(f => f.Headword == b.Headword)).ToList();
-                        finalResults.AddRange(distinctBase);
-                    }
-                }
-
-                // Fallback
-                if (finalResults.Count == 0)
-                {
-                    var fallback = await Task.Run(() => _dictService.Lookup(clickedToken.OriginalForm));
-                    finalResults.AddRange(fallback);
-                }
-
-                if (finalResults.Count == 0) return;
-
-                // 6. Check Anki & Prepare UI
-                CheckAnkiStatus(finalResults);
-                foreach (var entry in finalResults)
-                    entry.DefinitionDocument = CreateSafeDoc("Loading...");
-
-                // Render First Item immediately
-                finalResults[0].DefinitionDocument = JitendexParser.ParseToFlowDocument(finalResults[0].RawDefinition, finalResults[0].Tags);
-
-                PopEntries.ItemsSource = finalResults;
-                DictPopup.IsOpen = true;
-
-                // Lazy Render rest
-                if (finalResults.Count > 1)
-                {
-                    await Task.Delay(50);
-                    foreach (var entry in finalResults.Skip(1))
-                    {
-                        entry.DefinitionDocument = JitendexParser.ParseToFlowDocument(entry.RawDefinition, entry.Tags);
-                        await Task.Yield();
-                    }
-                }
-            }
-            catch (Exception ex) { MessageBox.Show("Lookup Error: " + ex.Message); }
-        }
-
-        private void SubWord_Click(object sender, RoutedEventArgs e)
-        {
-            if (sender is Button btn && btn.Tag is Token token)
-            {
-                // Recursive lookup logic simplified for sub-tokens
-                _ = PerformTargetedLookup(token);
+                int index = sentence.Tokens.IndexOf(token);
+                if (index >= 0) await LookupWordAsync(sentence, index);
             }
         }
 
-        private async Task PerformTargetedLookup(Token token)
+        private async Task LookupWordAsync(SentenceEntry sentence, int start, bool singleToken = false,
+            bool inGame = false, bool keepPosition = false)
         {
-            if (_dictService == null) return;
-            try
+            if (_addingNote) return;
+            var anchor = WindowFactory.CursorPosition();
+            var lookup = _japaneseLookup;
+            if (!_dictService.IsLoaded || lookup == null)
             {
-                var entries = await Task.Run(() => _dictService.Lookup(token.OriginalForm));
-                if (entries.Count == 0) entries = await Task.Run(() => _dictService.Lookup(token.Surface));
-
-                if (entries.Count > 0)
-                {
-                    CheckAnkiStatus(entries);
-                    foreach (var entry in entries)
-                        entry.DefinitionDocument = JitendexParser.ParseToFlowDocument(entry.RawDefinition, entry.Tags);
-                    PopEntries.ItemsSource = entries;
-                }
+                GetLookupWindow().Present(sentence.Text, _dictionaryStatus, Array.Empty<DictionaryEntry>(), anchor, inGame);
+                return;
             }
-            catch { }
-        }
+            int version = ++_lookupVersion;
+            _lookupInProgress = true;
+            _gameLookupPending = inGame;
+            foreach (var token in _highlighted) token.IsHighlighted = false;
+            _highlighted.Clear();
 
-        // --- ANKI & MINING ---
-
-        private async void AddSpecificEntry_Click(object sender, RoutedEventArgs e)
-        {
-            if (sender is not Button btn || btn.DataContext is not DictionaryEntry entry) return;
-
-            // Prevent Duplicates
-            if (entry.IsKnown) { btn.Content = "Known"; await Task.Delay(500); btn.Content = "Add +"; return; }
-
+            var selected = sentence.Tokens[start];
             try
             {
-                btn.Content = "Adding..."; btn.IsEnabled = false;
+                var results = await Task.Run(() => lookup.Find(sentence, start, singleToken));
+                if (version != _lookupVersion || _closed) return;
 
-                // Data Prep
-                string glossaryHtml = Export_To_Anki.GenerateGlossaryHtml(entry.RawDefinition);
-                if (entry.Senses == null || entry.Senses.Count == 0 && _dictService != null)
-                    entry.Senses = _dictService.ExtractSenses(entry.RawDefinition);
-
-                // Screenshot
-                string screenshotHtml = "";
-                if (CurrentMappings.Any(m => m.SelectedToken == "{screenshot}"))
+                foreach (var (match, entry) in results)
                 {
-                    try
+                    int count = match.TokenCount;
+                    var words = sentence.Tokens.Skip(start).Take(count).ToList();
+                    int end = selected.Start + match.Length;
+                    entry.Context = new MiningContext(sentence, selected.Start, match.Length);
+                    string inflection = match.Inflection;
+                    if (inflection.Length == 0 && end == words[^1].Start + words[^1].Surface.Length)
+                        inflection = words[^1].Inflection;
+                    if (inflection.Length > 0)
                     {
-                        System.Drawing.Bitmap? bmp = null;
-                        if (_targetGameHandle != IntPtr.Zero) bmp = WindowFactory.CaptureWindow(_targetGameHandle);
-                        if (bmp == null)
-                        {
-                            var bounds = System.Windows.Forms.Screen.PrimaryScreen.Bounds;
-                            bmp = new System.Drawing.Bitmap(bounds.Width, bounds.Height);
-                            using (var g = System.Drawing.Graphics.FromImage(bmp)) g.CopyFromScreen(System.Drawing.Point.Empty, System.Drawing.Point.Empty, bounds.Size);
-                        }
-
-                        if (bmp != null)
-                        {
-                            using (bmp) using (var ms = new MemoryStream())
-                            {
-                                bmp.Save(ms, ImageFormat.Jpeg);
-                                string filename = $"vntm_{DateTime.Now:yyyyMMddHHmmss}_{Guid.NewGuid().ToString().Substring(0, 4)}.jpg";
-                                string? err = await _ankiService.StorePicture(filename, Convert.ToBase64String(ms.ToArray()));
-                                if (err == null) screenshotHtml = $"<img src=\"{filename}\" />";
-                            }
-                        }
+                        entry.InflectedSurface = sentence.Text[selected.Start..end];
+                        entry.Inflection = inflection;
                     }
-                    catch { }
+                    entry.SubTokens = count > 1 ? words : new List<Token>();
+                    var ratings = lookup.GetRatings(match.Entry);
+                    entry.Rating = ratings.FirstOrDefault();
+                    entry.HasJlptData = lookup.HasJlptData;
+                    entry.LookupDetails = string.Join("\n", ratings.Where(_ => ConfigService.Current.ShowJlptIndicators)
+                        .Select(rating => $"{rating.Label} ({rating.Source})")
+                        .Concat(lookup.DescribeMetadata(match.Entry)));
+                    entry.WasSeen = (count == 1 && selected.WasSeen) || _lookedUpTerms.Contains((entry.Headword, entry.Reading));
                 }
 
-                // Fields
-                string sentenceHtml = _lastClipboardText.Replace(entry.Headword, $"<b>{entry.Headword}</b>");
-                string furiganaHtml = (entry.Headword == entry.Reading) ? entry.Headword : $"<ruby>{entry.Headword}<rt>{entry.Reading}</rt></ruby>";
-
-                var fields = new Dictionary<string, object>();
-                foreach (var map in CurrentMappings)
+                var entries = results.Select(result => result.Entry).ToList();
+                foreach (var entry in entries)
+                    _lookedUpTerms.Add((entry.Headword, entry.Reading));
+                if (results.Count > 0)
                 {
-                    string val = "";
-                    switch (map.SelectedToken)
+                    for (int i = 0; i < results[0].Match.TokenCount; i++)
                     {
-                        case "{expression}": val = entry.Headword; break;
-                        case "{reading}": val = entry.Reading; break;
-                        case "{furigana}": val = furiganaHtml; break;
-                        case "{furigana-plain}": val = $"{entry.Headword}[{entry.Reading}]"; break;
-                        case "{glossary}": val = glossaryHtml; break;
-                        case "{sentence}": val = sentenceHtml; break;
-                        case "{sentence-furigana}": val = sentenceHtml; break;
-                        case "{screenshot}": val = screenshotHtml; break;
-                        case "{clipboard-text}": val = _lastClipboardText; break;
-                        case "{url}": val = "VNTextMiner"; break;
-                        case "{part-of-speech}": val = (entry.Tags != null) ? string.Join(", ", entry.Tags) : ""; break;
+                        sentence.Tokens[start + i].IsHighlighted = true;
+                        _highlighted.Add(sentence.Tokens[start + i]);
                     }
-                    if (!string.IsNullOrEmpty(map.SelectedToken)) fields[map.FieldName] = val;
                 }
-
-                // Send
-                string deck = ConfigService.Current.AnkiDeck;
-                string model = ConfigService.Current.AnkiModel;
-                if (string.IsNullOrEmpty(deck) || string.IsNullOrEmpty(model)) throw new Exception("Check Settings");
-
-                string result = await _ankiService.AddNote(deck, model, fields, new List<string> { "VN_Mining" });
-
-                if (!result.Contains("Error"))
-                {
-                    btn.Content = "Saved ✓"; btn.Background = new SolidColorBrush(Color.FromRgb(67, 160, 71));
-                    entry.IsKnown = true;
-                }
-                else throw new Exception(result);
+                GetLookupWindow().Present(sentence.Text, $"No dictionary entry for {selected.Surface}", entries, anchor, inGame, keepPosition);
+                _ = CheckAnkiStatusAsync(entries);
             }
             catch (Exception ex)
             {
-                btn.Content = "Failed"; btn.Background = new SolidColorBrush(Color.FromRgb(211, 47, 47)); btn.IsEnabled = true;
-                MessageBox.Show(ex.Message);
+                if (version != _lookupVersion || _closed) return;
+                GetLookupWindow().Present(sentence.Text, "Dictionary lookup failed. " + ex.Message,
+                    Array.Empty<DictionaryEntry>(), anchor, inGame, keepPosition);
+            }
+            finally
+            {
+                if (version == _lookupVersion) _gameLookupPending = _lookupInProgress = false;
             }
         }
 
-        private void CheckAnkiStatus(List<DictionaryEntry> entries)
+        private LookupWindow GetLookupWindow()
         {
-            var deck = ConfigService.Current.AnkiDeck;
-            if (string.IsNullOrEmpty(deck)) return;
-            var map = CurrentMappings.FirstOrDefault(m => m.SelectedToken == "{expression}");
-            string field = map?.FieldName ?? "Word";
+            if (_lookup != null) return _lookup;
+            _lookup = new LookupWindow();
+            _lookup.MineRequested += MineEntry;
+            _lookup.RetryAnkiRequested += RetryAnkiStatus;
+            _lookup.SubWordRequested += async (entry, token) =>
+            {
+                if (entry.Context is not { } context) return;
+                int index = context.Sentence.Tokens.IndexOf(token);
+                if (index >= 0) await LookupWordAsync(context.Sentence, index, true, _lookup.IsGameLookup, keepPosition: true);
+            };
+            _lookup.Dismissed += () =>
+            {
+                _lookupVersion++;
+                _lookupInProgress = _gameLookupPending = false;
+            };
+            return _lookup;
+        }
 
-            _ = Task.Run(async () =>
+        private void DismissLookup() => _lookup?.Dismiss();
+
+        private async void RetryAnkiStatus(DictionaryEntry entry)
+        {
+            if (!entry.CanRetryAnkiStatus || entry.IsKnown) return;
+            entry.CanRetryAnkiStatus = false;
+            entry.AnkiStatus = DictionaryEntry.CheckingAnkiStatus;
+            if (_ankiMappingError != null)
+                await UpdateFieldMappings(ConfigService.GetAnkiModel(ConfigService.Current.AnkiDeck));
+            await CheckAnkiStatusAsync(new List<DictionaryEntry> { entry });
+        }
+
+        private async Task CheckAnkiStatusAsync(List<DictionaryEntry> entries)
+        {
+            if (entries.Count == 0) return;
+            var (deck, expression, reading) = AnkiIdentity();
+            if (string.IsNullOrEmpty(deck) || string.IsNullOrEmpty(expression))
+            {
+                foreach (var entry in entries.Where(e => e.AnkiStatus == DictionaryEntry.CheckingAnkiStatus))
+                {
+                    entry.AnkiStatus = string.IsNullOrEmpty(deck) ? "Choose an Anki deck in Settings." :
+                        _ankiMappingError ?? "Map an expression field in Anki settings.";
+                    entry.CanRetryAnkiStatus = !string.IsNullOrEmpty(deck) && _ankiMappingError != null;
+                }
+                return;
+            }
+            try
+            {
+                var known = await _ankiService.FindKnownAsync(deck, expression, reading, entries);
+                foreach (var entry in entries)
+                {
+                    if (entry.IsKnown || entry.AnkiStatus != DictionaryEntry.CheckingAnkiStatus) continue;
+                    entry.CanRetryAnkiStatus = false;
+                    entry.IsKnown = known.Contains((entry.Headword, entry.Reading));
+                    entry.AnkiStatus = entry.IsKnown
+                        ? (reading == null ? "Matched by headword" : "")
+                        : "New to this Anki deck";
+                }
+            }
+            catch (AnkiConnectException ex)
             {
                 foreach (var entry in entries)
                 {
-                    var ids = await _ankiService.FindNotes(deck, field, entry.Headword);
-                    if (ids.Count > 0) Dispatcher.Invoke(() => entry.IsKnown = true);
+                    if (entry.AnkiStatus != DictionaryEntry.CheckingAnkiStatus) continue;
+                    entry.AnkiStatus = ex.Message;
+                    entry.CanRetryAnkiStatus = true;
                 }
-            });
-        }
-
-        private FlowDocument CreateSafeDoc(string text)
-        {
-            var p = new Paragraph(new Run(text)) { Foreground = Brushes.Gray, FontStyle = FontStyles.Italic };
-            return new FlowDocument(p) { PagePadding = new Thickness(0), Background = Brushes.Transparent };
-        }
-
-        // --- WINDOW EVENTS ---
-
-        private void Settings_Click(object sender, RoutedEventArgs e)
-        {
-            if (_settingsWindow == null || !_settingsWindow.IsLoaded)
-            {
-                _settingsWindow = new SettingsWindow(this, _ankiService);
-                _settingsWindow.Closed += (s, args) => _settingsWindow = null;
-                _settingsWindow.Show();
-            }
-            else _settingsWindow.Activate();
-        }
-
-        private void Window_MouseDown(object sender, MouseButtonEventArgs e)
-        {
-            if (e.ChangedButton == MouseButton.Left)
-            {
-                DictPopup.IsOpen = false;
-                try { this.DragMove(); } catch { }
             }
         }
-        private void Close_Click(object sender, RoutedEventArgs e) => Close();
+
+        private (string Deck, string? Expression, string? Reading) AnkiIdentity()
+        {
+            string deck = ConfigService.Current.AnkiDeck;
+            if (ConfigService.GetAnkiModel(deck) == VocabularyCard.ModelName) return (deck, "Expression", "Reading");
+            string? expression = CurrentMappings.FirstOrDefault(m => m.SelectedToken == "{expression}")?.FieldName;
+            if (expression == null && CurrentMappings.Any(m => m.FieldName.Equals("Back", StringComparison.OrdinalIgnoreCase)))
+            {
+                expression = CurrentMappings.FirstOrDefault(m => m.SelectedToken == "" &&
+                    m.FieldName.Equals("Front", StringComparison.OrdinalIgnoreCase))?.FieldName;
+            }
+            return (deck, expression,
+                CurrentMappings.FirstOrDefault(m => m.SelectedToken == "{reading}")?.FieldName);
+        }
+
+        private async void MineEntry(Button button)
+        {
+            if (button.DataContext is not DictionaryEntry entry || entry.Context == null || _addingNote || entry.IsKnown) return;
+            var (deck, expression, reading) = AnkiIdentity();
+            var model = ConfigService.GetAnkiModel(deck);
+            if (string.IsNullOrWhiteSpace(deck))
+            {
+                DismissLookup();
+                ShowDashboard();
+                MainTabs.SelectedItem = SettingsTab;
+                return;
+            }
+            var mappings = CurrentMappings.Select(m => (m.FieldName, m.SelectedToken)).ToArray();
+            var context = entry.Context;
+            bool returnToGame = _lookup?.IsGameLookup == true;
+            var game = TargetGameHandle;
+            _addingNote = true;
+            button.IsEnabled = false;
+            button.Content = "Opening preview…";
+            try
+            {
+                byte[]? screenshot = context.Sentence.Screenshot;
+                if (screenshot == null && context.Sentence.ScreenshotPath is string imagePath && File.Exists(imagePath))
+                    screenshot = await File.ReadAllBytesAsync(imagePath);
+                if (screenshot is not { Length: > 0 })
+                    throw new InvalidOperationException("This dialogue has no game screenshot. Pick the word in-game or use a capture with its image.");
+
+                var preview = new AnkiPreviewWindow(entry, context, screenshot,
+                    VocabularyCard.BriefMeaning(_dictService.ExtractSenses(entry.RawDefinition)), deck, model,
+                    edits => SaveCardAsync(entry, context, screenshot, deck, model, expression, reading, mappings, edits));
+                DismissLookup();
+                bool? saved;
+                try { saved = preview.ShowDialog(); }
+                finally
+                {
+                    if (returnToGame && _gameMode && WindowFactory.IsOpen(game)) WindowFactory.SetForegroundWindow(game);
+                }
+                if (saved == true)
+                {
+                    StatusText.Text = $"Saved {entry.Headword} to {deck}";
+                    if (model != ConfigService.GetAnkiModel(deck) && _settingsPanel != null)
+                        await _settingsPanel.SelectDeckModelAsync();
+                }
+            }
+            catch (Exception ex)
+            {
+                entry.AnkiStatus = ex.Message;
+            }
+            finally
+            {
+                _addingNote = false;
+                button.Content = "Preview Anki card";
+                button.IsEnabled = true;
+            }
+        }
+
+        private async Task SaveCardAsync(DictionaryEntry entry, MiningContext original, byte[] screenshot, string deck, string model,
+            string? expression, string? reading, (string Field, string Token)[] mappings, AnkiPreviewEdits edits)
+        {
+            if (!edits.UsePreset && string.IsNullOrEmpty(expression))
+                throw new InvalidOperationException("Map an expression field for this note type, or select VNTextMiner Vocabulary above.");
+
+            if (edits.UsePreset) await _ankiService.EnsureVocabularyModelAsync();
+            string selectedExpression = edits.UsePreset ? "Expression" : expression!;
+            string? selectedReading = edits.UsePreset ? "Reading" : reading;
+            var known = await _ankiService.FindKnownAsync(deck, selectedExpression, selectedReading, new[] { entry });
+            if (edits.UsePreset && model != VocabularyCard.ModelName && expression != null && expression != selectedExpression)
+                known.UnionWith(await _ankiService.FindKnownAsync(deck, expression, reading, new[] { entry }));
+            if (known.Contains((entry.Headword, entry.Reading)))
+            {
+                entry.IsKnown = true;
+                entry.CanRetryAnkiStatus = false;
+                entry.AnkiStatus = "Already in this deck";
+                throw new InvalidOperationException("This word is already in the selected deck.");
+            }
+
+            var sentence = original.Sentence;
+            if (sentence.Text != edits.Dialogue)
+            {
+                var analyzer = _analyzer;
+                var tokens = !edits.UsePreset && mappings.Any(m => m.Token == "{sentence-furigana}") && analyzer != null
+                    ? await Task.Run(() => analyzer.Analyze(edits.Dialogue)) : new List<Token>();
+                sentence = new SentenceEntry
+                {
+                    Text = edits.Dialogue, Source = sentence.Source, CapturedAt = sentence.CapturedAt,
+                    Tokens = new ObservableCollection<Token>(tokens)
+                };
+            }
+            var context = new MiningContext(sentence, edits.Start, edits.Length);
+            Dictionary<string, string> fields;
+            string[] imageFields;
+            if (edits.UsePreset)
+            {
+                fields = VocabularyCard.Fields(entry, edits.Meaning, FormatSentence(context, false), sentence.Source);
+                imageFields = new[] { "Scene" };
+            }
+            else
+            {
+                fields = BuildFields(entry, context, mappings);
+                fields[selectedExpression] = Encode(entry.Headword);
+                imageFields = EnsureCardContext(fields, mappings, context);
+            }
+            string saveModel = edits.UsePreset ? VocabularyCard.ModelName : model;
+            await _ankiService.AddNoteAsync(deck, saveModel, fields, imageFields, $"vntm_{Guid.NewGuid():N}.jpg", screenshot, selectedReading != null);
+            if (model != saveModel) ConfigService.SetAnkiModel(deck, saveModel);
+            entry.IsKnown = true;
+            entry.CanRetryAnkiStatus = false;
+            entry.AnkiStatus = "Saved with dialogue and screenshot";
+        }
+
+        private static string[] EnsureCardContext(Dictionary<string, string> fields, (string Field, string Token)[] mappings,
+            MiningContext context)
+        {
+            string? sentenceField = mappings.FirstOrDefault(m => m.Token is "{sentence}" or "{sentence-furigana}").Field;
+            string[] imageFields = mappings.Where(m => m.Token == "{screenshot}").Select(m => m.Field).ToArray();
+            if (sentenceField == null)
+            {
+                sentenceField = mappings.FirstOrDefault(m => m.Token is "{glossary}" or "{glossary-brief}" or "{clipboard-text}").Field
+                    ?? imageFields.FirstOrDefault()
+                    ?? mappings.FirstOrDefault(m => m.Token == "" && m.Field.Equals("Back", StringComparison.OrdinalIgnoreCase)).Field;
+                if (sentenceField == null)
+                    throw new InvalidOperationException("Map a sentence, glossary, or screenshot field in Anki settings to save the dialogue.");
+
+                string sentence = FormatSentence(context, false);
+                var mapping = mappings.First(m => m.Field == sentenceField);
+                if (mapping.Token == "{clipboard-text}" || !fields.TryGetValue(sentenceField, out string? existing) ||
+                    string.IsNullOrWhiteSpace(existing))
+                    fields[sentenceField] = sentence;
+                else
+                    fields[sentenceField] = existing + "<div>" + sentence + "</div>";
+            }
+            return imageFields.Length > 0 ? imageFields : new[] { sentenceField };
+        }
+
+        private Dictionary<string, string> BuildFields(DictionaryEntry entry, MiningContext context,
+            IEnumerable<(string Field, string Token)> mappings)
+        {
+            string word = Encode(entry.Headword);
+            string reading = Encode(entry.Reading);
+            var senses = _dictService.ExtractSenses(entry.RawDefinition);
+            var fields = new Dictionary<string, string>();
+            foreach (var (field, token) in mappings)
+            {
+                string value = token switch
+                {
+                    "{expression}" => word,
+                    "{reading}" => reading,
+                    "{furigana}" => Ruby(entry.Headword, entry.Reading),
+                    "{furigana-plain}" => string.IsNullOrEmpty(reading) || reading == word ? word : $"{word}[{reading}]",
+                    "{glossary}" => Export_To_Anki.GenerateGlossaryHtml(senses),
+                    "{glossary-brief}" => Encode(senses.SelectMany(s => s.Glossaries).FirstOrDefault() ?? ""),
+                    "{sentence}" => FormatSentence(context, false),
+                    "{sentence-furigana}" => FormatSentence(context, true),
+                    "{clipboard-text}" => Encode(context.Sentence.Text),
+                    "{url}" => "VNTextMiner",
+                    "{part-of-speech}" => Encode(string.Join(", ", senses.SelectMany(s => s.PoSTags).Concat(entry.Tags).Distinct())),
+                    _ => ""
+                };
+                if (token != "") fields[field] = value;
+            }
+            return fields;
+        }
+
+        private static string FormatSentence(MiningContext context, bool furigana)
+        {
+            int end = context.Start + context.Length;
+            var sentence = context.Sentence;
+            if (!furigana)
+                return Encode(sentence.Text[..context.Start]) + "<b>" + Encode(sentence.Text[context.Start..end]) + "</b>" +
+                    Encode(sentence.Text[end..]);
+            return FormatReadingRange(sentence, 0, context.Start) + "<b>" +
+                FormatReadingRange(sentence, context.Start, end) + "</b>" + FormatReadingRange(sentence, end, sentence.Text.Length);
+        }
+
+        private static string FormatReadingRange(SentenceEntry sentence, int start, int end)
+        {
+            int cursor = start;
+            string text = sentence.Text;
+            var html = new System.Text.StringBuilder();
+            foreach (var token in sentence.Tokens)
+            {
+                int tokenEnd = token.Start + token.Surface.Length;
+                if (tokenEnd <= start) continue;
+                if (token.Start >= end) break;
+                int from = Math.Max(token.Start, start);
+                int to = Math.Min(tokenEnd, end);
+                html.Append(Encode(text[cursor..from]));
+                html.Append(token.IsWord && from == token.Start && to == tokenEnd
+                    ? Ruby(token.Surface, token.Reading) : Encode(text[from..to]));
+                cursor = to;
+            }
+            return html.Append(Encode(text[cursor..end])).ToString();
+        }
+
+        private static string Ruby(string text, string reading)
+        {
+            string normalized = AnkiService.NormalizeReading(reading);
+            return string.IsNullOrEmpty(normalized) || normalized == "*" || normalized == AnkiService.NormalizeReading(text)
+                ? Encode(text) : $"<ruby>{Encode(text)}<rt>{Encode(normalized)}</rt></ruby>";
+        }
+        private static string Encode(string value) => WebUtility.HtmlEncode(value).Replace("\r\n", "<br>").Replace("\n", "<br>");
+
+        private async Task LoadHistoryAsync()
+        {
+            try
+            {
+                var entries = await Task.Run(_ocrHistory.Load);
+                if (_closed) return;
+                foreach (var entry in entries.AsEnumerable().Reverse()) History.Add(entry);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                ShowHistoryError(ex);
+            }
+            finally
+            {
+                _loadingHistory = false;
+                if (!_closed)
+                {
+                    foreach (var entry in _pendingHistoryWrites) PersistHistory(entry);
+                    UpdateHistoryStatus();
+                }
+                _pendingHistoryWrites.Clear();
+            }
+        }
+
+        private void SaveOcrFrame(GameFrame frame)
+        {
+            if (string.IsNullOrWhiteSpace(frame.Text) || frame.Text == _currentOcrEntry?.Text) return;
+            var entry = new SentenceEntry
+            {
+                Text = frame.Text,
+                Screenshot = frame.Screenshot,
+                Source = "OCR · " + (_targetGame?.Title ?? ConfigService.Current.GameTitle)
+            };
+            _currentOcrEntry = entry;
+            History.Insert(0, entry);
+            UpdateHistoryStatus();
+            if (_loadingHistory) _pendingHistoryWrites.Add(entry);
+            else PersistHistory(entry);
+        }
+
+        private void PersistHistory(SentenceEntry entry)
+        {
+            try { _ocrHistory.Append(entry); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { ShowHistoryError(ex); }
+        }
+
+        private void ShowHistoryError(Exception ex)
+        {
+            HistoryError.Text = "Could not save or load OCR history. " + ex.Message;
+            HistoryError.Visibility = Visibility.Visible;
+        }
+
+        private bool MatchesHistoryFilter(object item)
+        {
+            string filter = HistoryFilter.Text.Trim();
+            return item is SentenceEntry entry && (entry.Text.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
+                entry.Source.Contains(filter, StringComparison.OrdinalIgnoreCase));
+        }
+
+        private void FilterHistory_Changed(object sender, TextChangedEventArgs e)
+        {
+            _historyView?.Refresh();
+            UpdateHistoryStatus();
+        }
+
+        private void UpdateHistoryStatus()
+        {
+            if (EmptyHistory == null || _historyView == null) return;
+            EmptyHistory.Text = History.Count == 0 ? "Captured dialogue will appear here." : "No dialogue matches this filter.";
+            EmptyHistory.Visibility = _historyView.IsEmpty ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        private void History_SelectionChanged(object sender, SelectionChangedEventArgs e) => RefreshHistorySelection();
+
+        private async void RefreshHistorySelection()
+        {
+            _selectedHistory = HistoryList.SelectedItem as SentenceEntry;
+            var selected = _selectedHistory;
+            HistoryDetail.Visibility = selected == null ? Visibility.Collapsed : Visibility.Visible;
+            HistoryWords.ItemsSource = selected?.Tokens;
+            var analyzer = _analyzer;
+            var lookup = _japaneseLookup;
+            if (selected == null || selected.Tokens.Count > 0 || (analyzer == null && lookup == null)) return;
+            try
+            {
+                var tokens = await Task.Run(() => lookup?.Tokenize(selected.Text, analyzer) ??
+                    analyzer?.Analyze(selected.Text) ?? new List<Token>());
+                if (_closed || selected != _selectedHistory) return;
+                selected.Tokens = new ObservableCollection<Token>(tokens);
+                HistoryWords.ItemsSource = selected.Tokens;
+            }
+            catch (Exception ex) { StatusText.Text = ex.Message; }
+        }
+
+        private void CopyHistory_Click(object sender, RoutedEventArgs e)
+        {
+            if (_selectedHistory is not { } selected) return;
+            try
+            {
+                Clipboard.SetText(selected.Text);
+                _lastClipboardText = selected.Text;
+            }
+            catch (ExternalException) { StatusText.Text = "The clipboard is busy. Try again."; }
+        }
+
+        private async void Search_Click(object sender, RoutedEventArgs e) => await SearchDictionaryAsync();
+
+        private async void Search_KeyDown(object sender, KeyEventArgs e)
+        {
+            if (e.Key != Key.Enter) return;
+            e.Handled = true;
+            await SearchDictionaryAsync();
+        }
+
+        private async Task SearchDictionaryAsync()
+        {
+            string query = SearchText.Text.Trim();
+            if (query.Length == 0) return;
+            var tokens = _analyzer?.Analyze(query);
+            var word = tokens?.Count == 1 && tokens[0].Surface == query
+                ? tokens[0] : new Token { Surface = query, OriginalForm = query };
+            await LookupWordAsync(new SentenceEntry { Text = query, Tokens = new ObservableCollection<Token> { word } },
+                0, singleToken: true);
+        }
+
+        private void HideGameSurfaceForDashboard()
+        {
+            if (!_gameMode || _overlay?.IsVisible != true) return;
+            if (_captureFrozen) DismissGameLookup();
+            else ResetGameFrame();
+            _overlay.Hide();
+        }
+
         protected override void OnClosing(CancelEventArgs e)
         {
-            ConfigService.Current.WindowTop = this.Top;
-            ConfigService.Current.WindowLeft = this.Left;
-            ConfigService.Current.WindowWidth = this.ActualWidth;
-            ConfigService.Current.WindowHeight = this.ActualHeight;
+            var bounds = WindowState == WindowState.Normal ? new Rect(Left, Top, ActualWidth, ActualHeight) : RestoreBounds;
+            var config = ConfigService.Current;
+            config.WindowTop = bounds.Top;
+            config.WindowLeft = bounds.Left;
+            config.WindowWidth = bounds.Width;
+            config.WindowHeight = bounds.Height;
             ConfigService.Save();
             base.OnClosing(e);
         }
-        private void Window_Closed(object sender, EventArgs e) => ChangeClipboardChain(_windowHandle, _nextClipboardViewer);
+
+        private void Window_Closed(object sender, EventArgs e)
+        {
+            _closed = true;
+            _gameRevision++;
+            _lookupVersion++;
+            _clipboardTimer.Stop();
+            _gameTimer.Stop();
+            if (!_ocrInProgress) _gameRecognizer?.Dispose();
+            _lookup?.ClosePermanently();
+            _overlay?.ClosePermanently();
+            if (_windowHandle == IntPtr.Zero) return;
+            RemoveClipboardFormatListener(_windowHandle);
+            UnregisterShortcuts();
+        }
+
         private void ChkPause_Checked(object sender, RoutedEventArgs e)
         {
-            _isPaused = ChkPause.IsChecked ?? false;
-            StatusText.Text = _isPaused ? "Paused" : "Ready";
+            _isPaused = ChkPause.IsChecked == true;
             ConfigService.Current.IsPaused = _isPaused;
+            if (!_isPaused) CheckClipboard();
         }
-        private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+
+        private IntPtr WndProc(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
         {
-            if (msg == WM_DRAWCLIPBOARD) { CheckClipboard(); SendMessage(_nextClipboardViewer, msg, wParam, lParam); }
-            else if (msg == WM_CHANGECBCHAIN) { if (wParam == _nextClipboardViewer) _nextClipboardViewer = lParam; else SendMessage(_nextClipboardViewer, msg, wParam, lParam); }
+            if (message == WmClipboardUpdate) _ = Dispatcher.BeginInvoke(CheckClipboard);
+            if (message == WmHotkey && !_choosingShortcuts)
+            {
+                handled = true;
+                if (wParam.ToInt32() == ToggleGameHotkey) Dispatcher.BeginInvoke(ToggleGameMode);
+                if (wParam.ToInt32() == SelectRegionHotkey) Dispatcher.BeginInvoke(() => StartRegionSelection());
+                if (wParam.ToInt32() == FreezeCaptureHotkey) Dispatcher.BeginInvoke(ToggleCaptureFreeze);
+            }
             return IntPtr.Zero;
-        }
-        private void Popup_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
-        {
-            DictScrollViewer?.ScrollToVerticalOffset(DictScrollViewer.VerticalOffset - e.Delta);
-            e.Handled = true;
         }
     }
 }

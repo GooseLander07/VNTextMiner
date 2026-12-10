@@ -10,8 +10,32 @@ namespace OverlayApp.Models
     {
         public string Headword { get; set; } = "";
         public string Reading { get; set; } = "";
-        public int Score { get; set; } = 0;
-        public bool IsPriority => Score >= 1000;
+        public MiningContext? Context { get; set; }
+        public string InflectedSurface { get; set; } = "";
+        public string Inflection { get; set; } = "";
+        public bool HasInflection => InflectedSurface.Length > 0;
+        public string InflectionLabel => $"{InflectedSurface}  ·  {Inflection}";
+        public bool HasJlptData { get; set; }
+        internal JlptRating? Rating { get; set; }
+        public string LookupDetails { get; set; } = "";
+        public bool HasLookupDetails => LookupDetails.Length > 0;
+        public bool ShowJlptBadge => Services.ConfigService.Current.ShowJlptIndicators;
+        public string JlptLabel => Rating?.Label ?? (!HasJlptData ? "JLPT data unavailable" : "JLPT unlisted");
+        public string JlptSource => Rating?.Source ?? "";
+        public bool WasSeen { get; set; }
+        internal const string CheckingAnkiStatus = "Checking Anki…";
+        private string _ankiStatus = CheckingAnkiStatus;
+        public string AnkiStatus
+        {
+            get => _ankiStatus;
+            set { _ankiStatus = value; OnPropertyChanged(); }
+        }
+        private bool _canRetryAnkiStatus;
+        public bool CanRetryAnkiStatus
+        {
+            get => _canRetryAnkiStatus;
+            set { _canRetryAnkiStatus = value; OnPropertyChanged(); }
+        }
 
         // --- NEW: Store the individual tokens that make up this entry ---
         public List<Token> SubTokens { get; set; } = new List<Token>();
@@ -40,6 +64,8 @@ namespace OverlayApp.Models
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
         }
     }
+
+    public record MiningContext(SentenceEntry Sentence, int Start, int Length);
 
     public class Sense
     {

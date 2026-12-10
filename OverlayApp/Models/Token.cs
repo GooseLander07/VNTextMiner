@@ -1,6 +1,5 @@
 ﻿using System.ComponentModel;
 using System.Runtime.CompilerServices;
-using OverlayApp.Services; // For accessing Config
 
 namespace OverlayApp.Models
 {
@@ -9,18 +8,16 @@ namespace OverlayApp.Models
         public string Surface { get; set; } = "";
         public string OriginalForm { get; set; } = "";
         public string Reading { get; set; } = "";
+        public string Inflection { get; set; } = "";
+        public string DictionaryFallback { get; set; } = "";
+        public bool MayBePotential { get; set; }
         public string PartOfSpeech { get; set; } = "";
         public bool IsWord { get; set; } = true;
         public int JlptLevel { get; set; } = 0;
-
-        // --- NEW: Controls visibility based on Global Setting ---
-        // Initialize with current config
-        private bool _showJlpt = ConfigService.Current.ShowJlptIndicators;
-        public bool ShowJlpt
-        {
-            get => _showJlpt;
-            set { _showJlpt = value; OnPropertyChanged(); }
-        }
+        public int Start { get; set; }
+        public bool WasSeen { get; set; }
+        internal bool KatakanaRun { get; set; }
+        internal bool UnmatchedKatakana { get; set; }
 
         private bool _isHighlighted;
         public bool IsHighlighted

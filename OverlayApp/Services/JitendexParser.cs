@@ -8,13 +8,21 @@ using Newtonsoft.Json.Linq;
 
 namespace OverlayApp.Services
 {
-    public static class JitendexParser
+    public sealed class JitendexParser
     {
         // Frozen brushes for thread safety
         private static readonly Brush ColorPos = GetFrozenBrush(Color.FromRgb(86, 86, 86));
         private static readonly Brush ColorMisc = GetFrozenBrush(Colors.Brown);
-        private static readonly Brush ColorExampleKey = GetFrozenBrush(Colors.LimeGreen);
-        private static readonly Brush ColorText = GetFrozenBrush(Colors.WhiteSmoke);
+        private readonly Brush _text;
+        private readonly double _fontSize;
+        private readonly bool _showExamples;
+
+        private JitendexParser(Brush text, double fontSize, bool showExamples)
+        {
+            _text = text;
+            _fontSize = fontSize;
+            _showExamples = showExamples;
+        }
 
         private static Brush GetFrozenBrush(Color c)
         {
@@ -23,7 +31,11 @@ namespace OverlayApp.Services
             return b;
         }
 
-        public static FlowDocument ParseToFlowDocument(JToken? definitionsArray, List<string>? topTags)
+        public static FlowDocument ParseToFlowDocument(JToken? definitionsArray, List<string>? topTags,
+            Brush? text = null, double fontSize = 15, bool showExamples = true) =>
+            new JitendexParser(text ?? Brushes.WhiteSmoke, fontSize, showExamples).Parse(definitionsArray, topTags);
+
+        private FlowDocument Parse(JToken? definitionsArray, List<string>? topTags)
         {
             if (Application.Current == null) return new FlowDocument();
 
@@ -31,9 +43,9 @@ namespace OverlayApp.Services
             {
                 PagePadding = new Thickness(0),
                 Background = Brushes.Transparent,
-                Foreground = ColorText,
+                Foreground = _text,
                 FontFamily = new FontFamily("Segoe UI, Yu Gothic UI"),
-                FontSize = 14
+                FontSize = _fontSize
             };
 
             // 1. Top Tags (Badges)
@@ -71,22 +83,63 @@ namespace OverlayApp.Services
             return doc;
         }
 
-        private static List<Block> ParseBlock(JToken? token)
+        private List<Block> ParseBlock(JToken? token)
         {
             var blocks = new List<Block>();
             if (token == null) return blocks;
 
             if (token is JArray arr)
             {
-                foreach (var child in arr) blocks.AddRange(ParseBlock(child));
+                Paragraph? labels = null;
+                foreach (var child in arr)
+                {
+                    if (IsSenseLabel(child))
+                    {
+                        if (labels == null)
+                        {
+                            labels = new Paragraph { Margin = new Thickness(0, 0, 0, 3) };
+                            blocks.Add(labels);
+                        }
+                        ParseInline(child, labels.Inlines);
+                    }
+                    else
+                    {
+                        labels = null;
+                        blocks.AddRange(ParseBlock(child));
+                    }
+                }
             }
             else if (token is JObject obj)
             {
                 string? tag = obj["tag"]?.ToString();
                 var content = obj["content"];
                 var data = obj["data"];
+                string? kind = data?["content"]?.ToString();
+                if (!_showExamples && kind == "example-sentence") return blocks;
 
-                if (tag == "ul" || tag == "ol")
+                if (kind == "sense-groups")
+                    blocks.AddRange(ParseBlock(content));
+                else if (kind == "attribution")
+                {
+                    var credits = new Paragraph { Margin = new Thickness(0, 12, 0, 0), FontSize = _fontSize * 0.76 };
+                    ParseInline(content, credits.Inlines);
+                    if (credits.Inlines.Count > 0) blocks.Add(credits);
+                }
+                else if (kind == "glossary" && content != null)
+                {
+                    var definition = new Paragraph { Margin = new Thickness(0, 1, 0, 5) };
+                    if (content is JArray glosses)
+                    {
+                        foreach (var gloss in glosses)
+                        {
+                            if (definition.Inlines.Count > 0) definition.Inlines.Add(new Run("; "));
+                            ParseInline(gloss, definition.Inlines);
+                        }
+                    }
+                    else ParseInline(content, definition.Inlines);
+                    if (definition.Inlines.Count > 0) blocks.Add(definition);
+                }
+                else if (tag == "ul" || tag == "ol")
                 {
                     var list = new List();
                     list.MarkerStyle = tag == "ul" ? TextMarkerStyle.Disc : TextMarkerStyle.Decimal;
@@ -113,7 +166,7 @@ namespace OverlayApp.Services
                 }
                 else if (tag == "div")
                 {
-                    if (data?["content"]?.ToString() == "example-sentence")
+                    if (kind == "example-sentence")
                     {
                         var p = new Paragraph { Margin = new Thickness(10, 5, 0, 5) };
                         ParseInline(content, p.Inlines);
@@ -143,7 +196,11 @@ namespace OverlayApp.Services
             return blocks;
         }
 
-        private static void ParseInline(JToken? token, InlineCollection inlines, Brush? inheritedForeground = null)
+        private static bool IsSenseLabel(JToken token) =>
+            token is JObject obj && obj["tag"]?.ToString() == "span" &&
+            obj["data"]?["content"]?.ToString() is "part-of-speech-info" or "misc-info" or "field-info" or "dialect-info";
+
+        private void ParseInline(JToken? token, InlineCollection inlines, Brush? inheritedForeground = null)
         {
             if (token == null) return;
             if (token is JArray arr) { foreach (var child in arr) ParseInline(child, inlines, inheritedForeground); return; }
@@ -161,15 +218,16 @@ namespace OverlayApp.Services
                 string? tag = obj["tag"]?.ToString();
                 var content = obj["content"];
                 var data = obj["data"];
+                if (!_showExamples && data?["content"]?.ToString() == "example-sentence") return;
 
                 if (tag == "span")
                 {
                     string? type = data?["content"]?.ToString();
                     if (type == "part-of-speech-info") inlines.Add(CreateBadge(GetContentString(content), ColorPos));
-                    else if (type == "misc-info") inlines.Add(CreateBadge(GetContentString(content), ColorMisc));
+                    else if (type is "misc-info" or "field-info" or "dialect-info") inlines.Add(CreateBadge(GetContentString(content), ColorMisc));
                     else if (type == "example-keyword")
                     {
-                        var s = new Span(); ParseInline(content, s.Inlines, ColorExampleKey); inlines.Add(s);
+                        var keyword = new Bold(); ParseInline(content, keyword.Inlines, inheritedForeground); inlines.Add(keyword);
                     }
                     else
                     {
@@ -190,8 +248,8 @@ namespace OverlayApp.Services
                             if (i + 1 < parts.Count && IsRubyTag(parts[i + 1])) rtText = GetContentString(parts[i + 1]["content"]);
 
                             var stack = new StackPanel { Orientation = Orientation.Vertical, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, 3) };
-                            if (!string.IsNullOrEmpty(rtText)) stack.Children.Add(new TextBlock { Text = rtText, FontSize = 9, Foreground = Brushes.Gray, HorizontalAlignment = HorizontalAlignment.Center });
-                            stack.Children.Add(new TextBlock { Text = baseText, FontSize = 14, Foreground = inheritedForeground ?? ColorText, HorizontalAlignment = HorizontalAlignment.Center });
+                            if (!string.IsNullOrEmpty(rtText)) stack.Children.Add(new TextBlock { Text = rtText, FontSize = _fontSize * 0.72, Foreground = _text, Opacity = 0.78, HorizontalAlignment = HorizontalAlignment.Center });
+                            stack.Children.Add(new TextBlock { Text = baseText, FontSize = _fontSize, Foreground = inheritedForeground ?? _text, HorizontalAlignment = HorizontalAlignment.Center });
                             span.Inlines.Add(new InlineUIContainer(stack) { BaselineAlignment = BaselineAlignment.Bottom });
                         }
                         inlines.Add(span);
@@ -199,8 +257,8 @@ namespace OverlayApp.Services
                 }
                 else if (tag == "a")
                 {
-                    var link = new Span(); link.Foreground = GetFrozenBrush(Color.FromRgb(100, 181, 246));
-                    ParseInline(content, link.Inlines, link.Foreground); inlines.Add(link);
+                    var link = new Underline();
+                    ParseInline(content, link.Inlines, inheritedForeground); inlines.Add(link);
                 }
                 else ParseInline(content, inlines, inheritedForeground);
             }

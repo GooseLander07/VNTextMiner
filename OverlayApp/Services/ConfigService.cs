@@ -22,6 +22,9 @@ namespace OverlayApp.Services
                 {
                     string json = File.ReadAllText(ConfigPath);
                     Current = JsonSerializer.Deserialize<AppConfig>(json) ?? new AppConfig();
+                    if (Current.LookupWidth == 480) Current.LookupWidth = 640;
+                    MigrateAnkiModel(Current);
+                    MigrateGameProfile(Current);
                 }
             }
             catch
@@ -29,6 +32,38 @@ namespace OverlayApp.Services
                 // If load fails, stick to defaults
                 Current = new AppConfig();
             }
+        }
+
+        internal static void MigrateGameProfile(AppConfig config)
+        {
+            config.GameProfiles ??= new();
+            if (config.GameProfiles.Count != 0 || config.GameRegion == null || string.IsNullOrWhiteSpace(config.GameProcess))
+                return;
+            config.GameProfiles.Add(new GameProfile
+            {
+                ProcessName = config.GameProcess, Title = config.GameTitle, ExecutablePath = config.GameExecutablePath,
+                Region = config.GameRegion, FreezeAfterCapture = config.FreezeAfterCapture
+            });
+        }
+
+        internal static void MigrateAnkiModel(AppConfig config)
+        {
+            config.AnkiDeckModels ??= new(StringComparer.Ordinal);
+            if (!string.IsNullOrWhiteSpace(config.AnkiDeck) && !string.IsNullOrWhiteSpace(config.AnkiModel) &&
+                config.AnkiModel != VocabularyCard.ModelName)
+                config.AnkiDeckModels.TryAdd(config.AnkiDeck, config.AnkiModel);
+            config.AnkiModel = "";
+        }
+
+        internal static string GetAnkiModel(string deck) =>
+            Current.AnkiDeckModels.TryGetValue(deck, out var model) && !string.IsNullOrWhiteSpace(model)
+                ? model : VocabularyCard.ModelName;
+
+        internal static void SetAnkiModel(string deck, string model)
+        {
+            if (model == VocabularyCard.ModelName) Current.AnkiDeckModels.Remove(deck);
+            else Current.AnkiDeckModels[deck] = model;
+            Save();
         }
 
         public static void Save()

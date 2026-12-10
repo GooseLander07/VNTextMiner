@@ -1,0 +1,184 @@
+<Window x:Class="OverlayApp.LookupWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:OverlayApp"
+        Title="Dictionary lookup" ShowInTaskbar="False" ShowActivated="False" Topmost="True"
+        WindowStyle="None" AllowsTransparency="True" ResizeMode="NoResize"
+        Background="Transparent" FontFamily="Segoe UI" WindowStartupLocation="Manual"
+        PreviewKeyDown="Window_KeyDown">
+    <Window.Resources>
+        <local:BoolToVisConverter x:Key="BoolToVis"/>
+        <Style TargetType="ScrollBar">
+            <Setter Property="Width" Value="9"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ScrollBar">
+                        <Track x:Name="PART_Track" IsDirectionReversed="True" Focusable="False">
+                            <Track.DecreaseRepeatButton>
+                                <RepeatButton Command="ScrollBar.PageUpCommand" Opacity="0" Focusable="False"/>
+                            </Track.DecreaseRepeatButton>
+                            <Track.Thumb>
+                                <Thumb>
+                                    <Thumb.Template>
+                                        <ControlTemplate TargetType="Thumb">
+                                            <Border Background="{DynamicResource PopupBorder}" Margin="2,0,1,0" CornerRadius="3"/>
+                                        </ControlTemplate>
+                                    </Thumb.Template>
+                                </Thumb>
+                            </Track.Thumb>
+                            <Track.IncreaseRepeatButton>
+                                <RepeatButton Command="ScrollBar.PageDownCommand" Opacity="0" Focusable="False"/>
+                            </Track.IncreaseRepeatButton>
+                        </Track>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style TargetType="Button">
+            <Setter Property="Background" Value="{DynamicResource PopupPanel}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource PopupBorder}"/>
+            <Setter Property="Foreground" Value="{DynamicResource PopupInk}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="10,6"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Face" CornerRadius="6" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource PopupAccent}"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Face" Property="Opacity" Value="0.62"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+
+    <Border CornerRadius="14" Background="{DynamicResource PopupPaper}" BorderBrush="{DynamicResource PopupBorder}" BorderThickness="1"
+            TextElement.Foreground="{DynamicResource PopupInk}" Padding="17">
+        <DockPanel>
+            <Grid DockPanel.Dock="Top" Margin="0,0,0,12">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="Dictionary" FontSize="14" FontWeight="SemiBold" Margin="0,0,9,0"/>
+                    <TextBlock x:Name="ResultCount" Foreground="{DynamicResource PopupMuted}" VerticalAlignment="Center"/>
+                </StackPanel>
+                <Button Grid.Column="1" Content="×" Click="Close_Click" ToolTip="Close dictionary"
+                        AutomationProperties.Name="Close dictionary" Padding="11,6"/>
+            </Grid>
+
+            <ScrollViewer x:Name="ResultScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                          PreviewMouseWheel="ResultScroll_Wheel" AutomationProperties.Name="Dictionary entries">
+                <StackPanel>
+                    <TextBlock x:Name="EmptyResult" TextWrapping="Wrap" Visibility="Collapsed" Foreground="{DynamicResource PopupMuted}"/>
+                    <ItemsControl x:Name="ResultEntries">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <StackPanel Margin="0,0,10,15">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel>
+                                            <TextBlock Text="{Binding Headword}" TextWrapping="Wrap" FontFamily="Yu Gothic UI, Meiryo"
+                                                       FontSize="32" Foreground="{DynamicResource PopupInk}" FontWeight="Bold"/>
+                                            <TextBlock Text="{Binding Reading}" TextWrapping="Wrap" FontFamily="Yu Gothic UI, Meiryo"
+                                                       FontSize="16" Foreground="{DynamicResource PopupAccent}" Margin="0,2,0,0"/>
+                                            <TextBlock Text="{Binding InflectionLabel}" TextWrapping="Wrap" FontSize="14"
+                                                       Foreground="{DynamicResource PopupMuted}" Margin="0,5,0,0"
+                                                       Visibility="{Binding HasInflection, Converter={StaticResource BoolToVis}}"/>
+                                        </StackPanel>
+                                        <Button Grid.Column="1" Content="Preview Anki card" Click="Add_Click" VerticalAlignment="Top" Margin="10,4,0,0"
+                                                Background="{DynamicResource PopupAction}" Foreground="{DynamicResource PopupActionInk}" FontWeight="SemiBold">
+                                            <Button.Style>
+                                                <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding IsKnown}" Value="True">
+                                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Button.Style>
+                                        </Button>
+                                    </Grid>
+
+                                    <WrapPanel Margin="0,11,0,0">
+                                        <Border Background="{DynamicResource PopupPanel}" CornerRadius="4" Padding="7,3" Margin="0,0,6,4"
+                                                Visibility="{Binding ShowJlptBadge, Converter={StaticResource BoolToVis}}" ToolTip="{Binding JlptSource}">
+                                            <TextBlock Text="{Binding JlptLabel}" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource PopupAccent}"/>
+                                        </Border>
+                                        <Border Background="{DynamicResource PopupPanel}" CornerRadius="4" Padding="7,3" Margin="0,0,6,4"
+                                                Visibility="{Binding WasSeen, Converter={StaticResource BoolToVis}}">
+                                            <TextBlock Text="Seen this session" FontSize="12" Foreground="{DynamicResource PopupMuted}"/>
+                                        </Border>
+                                        <Border Background="{DynamicResource PopupPanel}" CornerRadius="4" Padding="7,3" Margin="0,0,6,4"
+                                                Visibility="{Binding IsKnown, Converter={StaticResource BoolToVis}}">
+                                            <TextBlock Text="In Anki" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource PopupKnown}"/>
+                                        </Border>
+                                    </WrapPanel>
+                                    <DockPanel LastChildFill="True">
+                                    <Button DockPanel.Dock="Right" Content="Retry" Click="RetryAnki_Click" Padding="7,2" Margin="6,0,0,0"
+                                            Visibility="{Binding CanRetryAnkiStatus, Converter={StaticResource BoolToVis}}"
+                                            ToolTip="Check Anki for this word again"/>
+                                    <TextBlock Text="{Binding AnkiStatus}" TextWrapping="Wrap" FontSize="12" VerticalAlignment="Center"
+                                               Foreground="{DynamicResource PopupMuted}">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding AnkiStatus}" Value="">
+                                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                    </DockPanel>
+
+                                    <Border Height="1" Background="{DynamicResource PopupBorder}" Margin="0,10,0,8"/>
+                                    <RichTextBox local:RichTextBoxHelper.Document="{Binding DefinitionDocument}" IsReadOnly="True"
+                                                 IsDocumentEnabled="True" BorderThickness="0" Padding="0" Background="Transparent"
+                                                 HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Disabled"/>
+                                    <ItemsControl ItemsSource="{Binding SubTokens}" Margin="0,8,0,0">
+                                        <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Button Content="{Binding Surface}" Click="SubWord_Click" FontFamily="Yu Gothic UI, Meiryo"
+                                                        Tag="{Binding DataContext, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                        Margin="0,0,5,3" Padding="6,3" ToolTip="Look up this part"/>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                    <Expander Header="Dictionary details" Margin="0,8,0,0" Foreground="{DynamicResource PopupMuted}"
+                                              Visibility="{Binding HasLookupDetails, Converter={StaticResource BoolToVis}}">
+                                        <TextBlock Text="{Binding LookupDetails}" TextWrapping="Wrap" Margin="8,4,8,0"/>
+                                    </Expander>
+                                    <Border Height="1" Background="{DynamicResource PopupBorder}" Margin="0,14,0,0"/>
+                                </StackPanel>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <Expander x:Name="ContextPanel" Header="Source dialogue"
+                              Foreground="{DynamicResource PopupMuted}">
+                        <Border Background="{DynamicResource PopupPanel}" CornerRadius="7" Padding="10" Margin="0,6,0,0">
+                            <TextBlock x:Name="ContextText" TextWrapping="Wrap" Foreground="{DynamicResource PopupMuted}" FontFamily="Yu Gothic UI, Meiryo"/>
+                        </Border>
+                    </Expander>
+                </StackPanel>
+            </ScrollViewer>
+        </DockPanel>
+    </Border>
+</Window>

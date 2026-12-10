@@ -1,143 +1,183 @@
-﻿using OverlayApp.Models;
 using OverlayApp.Services;
-using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 
 namespace OverlayApp
 {
-    public partial class SettingsWindow : Window
+    public partial class SettingsWindow : UserControl
     {
-        private MainWindow? _main; // Nullable to handle initialization state
-        private AnkiService _ankiService;
+        private readonly MainWindow _main;
+        private readonly AnkiService _ankiService;
+        private bool _ready;
+        private bool _refreshing;
+        private bool _loadedOnce;
+        private bool _selectingDeckModel;
+        private bool _updatingGameProfile;
 
         public SettingsWindow(MainWindow main, AnkiService ankiService)
         {
-            // 1. Assign services BEFORE InitializeComponent just in case (though partial classes limit this)
-            // Ideally we assign them, but since InitializeComponent is first, we rely on null checks in events.
-            _ankiService = ankiService;
-
-            InitializeComponent();
-
-            // 2. Assign Main Window reference
             _main = main;
-
-            // 3. Load Initial Config values without triggering loops
-            // We temporarily remove the event handler or just rely on the null check in the handler
-            OpacitySlider.Value = ConfigService.Current.Opacity;
-
-            // 4. Initial Data Load
-            RefreshWindows_Click(null, null);
-            RefreshAnki_Click(null, null);
-
-            // 5. Bind Mappings
-            if (_main != null)
+            _ankiService = ankiService;
+            InitializeComponent();
+            var config = ConfigService.Current;
+            Theme.SelectedIndex = config.LightLookup ? 1 : 0;
+            PopupWidth.Value = config.LookupWidth;
+            DefinitionSize.Value = config.LookupFontSize;
+            ChkJlpt.IsChecked = config.ShowJlptIndicators;
+            ChkContext.IsChecked = config.ShowLookupContext;
+            ChkExamples.IsChecked = config.ShowExamples;
+            ChkUnderline.IsChecked = config.UnderlineHover;
+            ChkAlwaysUnderline.IsChecked = config.AlwaysUnderlineJlpt;
+            ChkFreezeCapture.IsChecked = config.FreezeAfterCapture;
+            ScanSpeed.SelectedIndex = config.OcrIntervalMs <= 200 ? 0 : config.OcrIntervalMs >= 650 ? 2 : 1;
+            FieldMappingControl.ItemsSource = _main.CurrentMappings;
+            CmbModels.ItemsSource = new[] { VocabularyCard.ModelName };
+            CmbModels.SelectedItem = VocabularyCard.ModelName;
+            ShowModelMappings();
+            _ready = true;
+            Loaded += async (_, _) =>
             {
-                FieldMappingControl.ItemsSource = _main.CurrentMappings;
-            }
-            OpacitySlider.Value = ConfigService.Current.Opacity;
-            ChkJlpt.IsChecked = ConfigService.Current.ShowJlptIndicators; // Load Saved Value
-
+                RefreshWindows();
+                if (_loadedOnce) return;
+                _loadedOnce = true;
+                await RefreshAnkiAsync();
+            };
+            UpdateShortcuts();
         }
-        private void ChkJlpt_Changed(object sender, RoutedEventArgs e)
-        {
-            if (_main == null) return;
 
-            bool isVisible = ChkJlpt.IsChecked ?? true;
-            ConfigService.Current.ShowJlptIndicators = isVisible;
+        private void Appearance_Changed(object sender, RoutedEventArgs e)
+        {
+            if (!_ready) return;
+            var config = ConfigService.Current;
+            config.LightLookup = Theme.SelectedIndex == 1;
+            config.LookupWidth = PopupWidth.Value;
+            config.LookupFontSize = DefinitionSize.Value;
+            config.ShowJlptIndicators = ChkJlpt.IsChecked == true;
+            config.ShowLookupContext = ChkContext.IsChecked == true;
+            config.ShowExamples = ChkExamples.IsChecked == true;
+            config.UnderlineHover = ChkUnderline.IsChecked == true;
+            config.AlwaysUnderlineJlpt = ChkAlwaysUnderline.IsChecked == true;
             ConfigService.Save();
-
-            // Live Update existing tokens
-            foreach (var sentence in _main.History)
-            {
-                foreach (var token in sentence.Tokens)
-                {
-                    token.ShowJlpt = isVisible;
-                }
-            }
+            _main.RefreshGameWords();
         }
 
-        // Appearance
-        private void OpacitySlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+        private void FreezeCapture_Changed(object sender, RoutedEventArgs e)
         {
-            // CRITICAL FIX: Stop crash during InitializeComponent
-            if (_main == null) return;
-
-            ConfigService.Current.Opacity = e.NewValue;
-            _main.UpdateBackgroundOpacity(e.NewValue);
+            if (!_ready || _updatingGameProfile) return;
+            _main.SetGameFreezePreference(ChkFreezeCapture.IsChecked == true);
         }
 
-        // Windows
-        private void RefreshWindows_Click(object sender, RoutedEventArgs? e)
+        internal void UpdateGameProfile()
         {
-            CmbWindows.ItemsSource = WindowFactory.GetOpenWindows();
+            _updatingGameProfile = true;
+            try { ChkFreezeCapture.IsChecked = ConfigService.Current.FreezeAfterCapture; }
+            finally { _updatingGameProfile = false; }
+        }
+
+        private void ScanSpeed_Changed(object sender, SelectionChangedEventArgs e)
+        {
+            if (!_ready || ScanSpeed.SelectedItem is not ComboBoxItem item || !int.TryParse(item.Tag?.ToString(), out int interval)) return;
+            ConfigService.Current.OcrIntervalMs = interval;
+            _main.UpdateScanInterval();
+            ConfigService.Save();
+        }
+
+        internal void UpdateShortcuts()
+        {
+            var config = ConfigService.Current;
+            ShortcutsSummary.Text = config.ShortcutsConfigured
+                ? ShortcutDialog.Describe(config.ToggleOverlay) + " toggles the overlay and returns to the app. " +
+                    ShortcutDialog.Describe(config.RedrawRegion) + " redraws the area. " +
+                    ShortcutDialog.Describe(config.FreezeCapture) + " freezes OCR or captures the next dialogue."
+                : "Choose a safety shortcut before enabling the game overlay.";
+        }
+
+        private void Shortcuts_Click(object sender, RoutedEventArgs e) => _main.EditShortcuts();
+
+        private void RefreshWindows_Click(object sender, RoutedEventArgs e) => RefreshWindows();
+
+        private void RefreshWindows()
+        {
+            _main.ResolveGameWindow();
+            var windows = WindowFactory.GetOpenWindows();
+            CmbWindows.ItemsSource = windows;
+            CmbWindows.SelectedItem = windows.FirstOrDefault(w => w.Handle == _main.TargetGameHandle);
         }
 
         private void CmbWindows_SelectionChanged(object sender, SelectionChangedEventArgs e)
         {
-            if (_main == null) return;
-            if (CmbWindows.SelectedItem is WindowInfo info)
-                _main.SetTargetWindow(info.Handle);
+            if (_ready && CmbWindows.SelectedItem is WindowInfo info) _main.SetTargetWindow(info);
         }
 
-        // Anki
-        private async void RefreshAnki_Click(object sender, RoutedEventArgs? e)
+        private void SelectRegion_Click(object sender, RoutedEventArgs e)
         {
-            bool c = await _ankiService.CheckConnection();
-            AnkiStatus.Text = c ? "Connected" : "Not Connected (Is Anki open?)";
-            AnkiStatus.Foreground = c ? Brushes.LightGreen : Brushes.Red;
+            _main.StartRegionSelection();
+        }
 
-            if (c)
+        private async void RefreshAnki_Click(object sender, RoutedEventArgs e) => await RefreshAnkiAsync();
+
+        private async Task RefreshAnkiAsync()
+        {
+            if (_refreshing) return;
+            _refreshing = true;
+            AnkiStatus.Text = "Connecting…";
+            AnkiStatus.Foreground = new SolidColorBrush(Color.FromRgb(71, 97, 124));
+            try
             {
-                var decks = await _ankiService.GetDeckNames();
-                CmbDecks.ItemsSource = decks;
-                if (!string.IsNullOrEmpty(ConfigService.Current.AnkiDeck) && decks.Contains(ConfigService.Current.AnkiDeck))
-                    CmbDecks.SelectedItem = ConfigService.Current.AnkiDeck;
-                else if (decks.Count > 0) CmbDecks.SelectedIndex = 0;
-
-                var models = await _ankiService.GetModelNames();
-                CmbModels.ItemsSource = models;
-                if (!string.IsNullOrEmpty(ConfigService.Current.AnkiModel) && models.Contains(ConfigService.Current.AnkiModel))
-                    CmbModels.SelectedItem = ConfigService.Current.AnkiModel;
-                else if (models.Count > 0) CmbModels.SelectedIndex = 0;
+                await _ankiService.CheckConnectionAsync();
+                var decks = _ankiService.GetDeckNames();
+                var models = _ankiService.GetModelNames();
+                await Task.WhenAll(decks, models);
+                CmbDecks.ItemsSource = decks.Result;
+                CmbModels.ItemsSource = new[] { VocabularyCard.ModelName }.Concat(models.Result.Where(name => name != VocabularyCard.ModelName)).ToList();
+                CmbDecks.SelectedItem = ConfigService.Current.AnkiDeck;
+                await SelectDeckModelAsync();
             }
+            catch (AnkiConnectException ex) { SetAnkiStatus(ex.Message); }
+            finally { _refreshing = false; }
         }
 
-        private void CmbDecks_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        private async void CmbDecks_SelectionChanged(object sender, SelectionChangedEventArgs e)
         {
-            if (CmbDecks.SelectedItem is string s) ConfigService.Current.AnkiDeck = s;
-            else ConfigService.Current.AnkiDeck = CmbDecks.Text;
+            if (!_ready || _refreshing || CmbDecks.SelectedItem is not string deck) return;
+            ConfigService.Current.AnkiDeck = deck;
             ConfigService.Save();
+            await SelectDeckModelAsync();
         }
 
         private async void CmbModels_SelectionChanged(object sender, SelectionChangedEventArgs e)
         {
-            if (_main == null) return;
-
-            if (CmbModels.SelectedItem is string modelName)
-            {
-                ConfigService.Current.AnkiModel = modelName;
-                await _main.UpdateFieldMappings(modelName);
-                ConfigService.Save();
-            }
+            if (!_ready || _refreshing || _selectingDeckModel || CmbModels.SelectedItem is not string model ||
+                CmbDecks.SelectedItem is not string deck) return;
+            ConfigService.SetAnkiModel(deck, model);
+            ShowModelMappings();
+            SetAnkiStatus(await _main.UpdateFieldMappings(model));
         }
 
-        private void MappingCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        internal async Task SelectDeckModelAsync()
         {
-            if (_main == null) return;
+            string model = ConfigService.GetAnkiModel(ConfigService.Current.AnkiDeck);
+            _selectingDeckModel = true;
+            CmbModels.SelectedItem = model;
+            _selectingDeckModel = false;
+            ShowModelMappings();
+            SetAnkiStatus(await _main.UpdateFieldMappings(model));
+        }
 
-            // Save mappings whenever a dropdown changes
-            string model = ConfigService.Current.AnkiModel;
-            if (string.IsNullOrEmpty(model)) return;
+        private void SetAnkiStatus(string? error)
+        {
+            AnkiStatus.Text = error ?? "Connected";
+            AnkiStatus.Foreground = error == null ? Brushes.SeaGreen : Brushes.Firebrick;
+        }
 
-            var map = new Dictionary<string, string>();
-            foreach (var vm in _main.CurrentMappings)
-            {
-                map[vm.FieldName] = vm.SelectedToken;
-            }
-            ConfigService.Current.SavedMappings[model] = map;
-            ConfigService.Save();
+        private void ShowModelMappings()
+        {
+            CmbModels.IsEnabled = CmbDecks.SelectedItem is string;
+            FieldMappingHeading.Visibility = FieldMappingControl.Visibility = CmbModels.SelectedItem is string model &&
+                model != VocabularyCard.ModelName ? Visibility.Visible : Visibility.Collapsed;
         }
     }
 }

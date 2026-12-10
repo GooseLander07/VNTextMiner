@@ -1,59 +1,45 @@
-﻿using System;
+using System;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
-using System.Runtime.InteropServices;
-using System.Runtime.Versioning;
-using System.Windows.Forms; 
+using System.Linq;
+
 namespace OverlayApp.Services
 {
-    [SupportedOSPlatform("windows")]
-    public static class ScreenCaptureService
+    internal static class ScreenCaptureService
     {
-        [DllImport("user32.dll")]
-        private static extern IntPtr GetForegroundWindow();
-
-        [DllImport("user32.dll")]
-        private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
-
-        [StructLayout(LayoutKind.Sequential)]
-        private struct RECT
+        public static byte[]? CaptureJpeg(IntPtr window)
         {
-            public int Left;
-            public int Top;
-            public int Right;
-            public int Bottom;
+            var area = Rectangle.Intersect(WindowFactory.GetClientBounds(window),
+                System.Windows.Forms.SystemInformation.VirtualScreen);
+            using var source = WindowFactory.Capture(area);
+            return source == null ? null : EncodeJpeg(source);
         }
 
-        public static string CaptureActiveWindowToBase64()
+        internal static byte[]? EncodeJpeg(Bitmap source)
         {
             try
             {
-                // 1. Get Active Window Bounds
-                // Note: This will likely capture the Overlay itself if you just clicked "Add".
-                // ideally we capture the whole screen or specific logic to hide overlay first.
-                // For simplicity in V1, we capture the Full Screen to ensure we get the game.
-
-                Rectangle bounds = Screen.PrimaryScreen.Bounds;
-
-                using (Bitmap bitmap = new Bitmap(bounds.Width, bounds.Height))
+                double scale = Math.Min(1, Math.Min(1280.0 / source.Width, 720.0 / source.Height));
+                using var resized = new Bitmap(Math.Max(1, (int)(source.Width * scale)), Math.Max(1, (int)(source.Height * scale)));
+                using (var graphics = Graphics.FromImage(resized))
                 {
-                    using (Graphics g = Graphics.FromImage(bitmap))
-                    {
-                        g.CopyFromScreen(Point.Empty, Point.Empty, bounds.Size);
-                    }
-
-                    using (MemoryStream ms = new MemoryStream())
-                    {
-                        bitmap.Save(ms, ImageFormat.Jpeg);
-                        byte[] byteImage = ms.ToArray();
-                        return Convert.ToBase64String(byteImage);
-                    }
+                    graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    graphics.DrawImage(source, 0, 0, resized.Width, resized.Height);
                 }
+
+                using var buffer = new MemoryStream();
+                var encoder = ImageCodecInfo.GetImageEncoders().First(image => image.FormatID == ImageFormat.Jpeg.Guid);
+                using var settings = new EncoderParameters(1);
+                settings.Param[0] = new EncoderParameter(Encoder.Quality, 82L);
+                resized.Save(buffer, encoder, settings);
+                return buffer.ToArray();
             }
-            catch
+            catch (Exception ex)
             {
-                return "";
+                System.Diagnostics.Trace.WriteLine(ex.Message);
+                return null;
             }
         }
     }

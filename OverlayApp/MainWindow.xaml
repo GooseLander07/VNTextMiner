@@ -1,261 +1,123 @@
-﻿<Window x:Class="OverlayApp.MainWindow"
+<Window x:Class="OverlayApp.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
-        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-        xmlns:local="clr-namespace:OverlayApp"
-        mc:Ignorable="d"
-        Title="VNTextMiner Overlay" 
-        Height="200" Width="800"
-        WindowStyle="None"
-        AllowsTransparency="True"
-        Background="#CC1E1E1E"
-        Topmost="True"
-        ShowInTaskbar="True"
-        ResizeMode="CanResizeWithGrip"
-        MouseDown="Window_MouseDown"
-        Loaded="Window_Loaded"
-        Closed="Window_Closed">
-
+        Title="VNTextMiner" Height="720" Width="900" MinHeight="530" MinWidth="670"
+        Background="#F2F4F8" Foreground="#17233A" FontFamily="Segoe UI"
+        Loaded="Window_Loaded" Closed="Window_Closed">
     <Window.Resources>
-        <local:BoolToVisConverter x:Key="BoolToVis"/>
-
-        <Style TargetType="ScrollBar">
-            <Setter Property="Background" Value="Transparent"/>
-            <Setter Property="Foreground" Value="#44FFFFFF"/>
+        <Style TargetType="Button">
+            <Setter Property="Padding" Value="13,7"/>
+            <Setter Property="Background" Value="#FFFFFF"/>
+            <Setter Property="BorderBrush" Value="#CFD7E5"/>
+            <Setter Property="Foreground" Value="#223553"/>
+            <Setter Property="Cursor" Value="Hand"/>
+        </Style>
+        <Style TargetType="TabItem">
+            <Setter Property="Padding" Value="16,8"/>
         </Style>
     </Window.Resources>
-
-    <!-- NEW: Animations for Fade In/Out -->
-    <Window.Triggers>
-        <EventTrigger RoutedEvent="MouseEnter">
-            <BeginStoryboard>
-                <Storyboard>
-                    <DoubleAnimation Storyboard.TargetName="TitleBar" 
-                                     Storyboard.TargetProperty="Opacity" 
-                                     To="1" Duration="0:0:0.2"/>
-                </Storyboard>
-            </BeginStoryboard>
-        </EventTrigger>
-        <EventTrigger RoutedEvent="MouseLeave">
-            <BeginStoryboard>
-                <Storyboard>
-                    <DoubleAnimation Storyboard.TargetName="TitleBar" 
-                                     Storyboard.TargetProperty="Opacity" 
-                                     To="0" Duration="0:0:0.3"/>
-                </Storyboard>
-            </BeginStoryboard>
-        </EventTrigger>
-    </Window.Triggers>
-
-    <Grid>
-        <Grid.RowDefinitions>
-            <RowDefinition Height="Auto"/>
-            <!-- Header / Controls -->
-            <RowDefinition Height="*"/>
-            <!-- Text Area -->
-        </Grid.RowDefinitions>
-
-        <!-- Header / Toolbar -->
-        <!-- CHANGED: Added x:Name="TitleBar" and Opacity="0" -->
-        <Grid Grid.Row="0" x:Name="TitleBar" Background="#22FFFFFF" Opacity="0">
-            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="5">
-                <TextBlock x:Name="StatusText" Text="Initializing..." Foreground="#AAAAAA" VerticalAlignment="Center" Margin="0,0,10,0" FontSize="11"/>
-
-                <CheckBox x:Name="ChkPause" Content="Pause" Foreground="White" VerticalAlignment="Center" Margin="0,0,10,0" Checked="ChkPause_Checked" Unchecked="ChkPause_Checked"/>
-
-                <!-- Settings Button -->
-                <Button Content="⚙" Click="Settings_Click" Width="24" Height="24" Background="Transparent" Foreground="White" BorderThickness="0" Cursor="Hand" ToolTip="Settings"/>
-
-                <!-- Close Button -->
-                <Button Content="✕" Click="Close_Click" Width="24" Height="24" Background="Transparent" Foreground="#FF5555" BorderThickness="0" Cursor="Hand" Margin="5,0,0,0"/>
+    <DockPanel Margin="24,20">
+        <Grid DockPanel.Dock="Top" Margin="0,0,0,16">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <StackPanel>
+                <TextBlock Text="VNTextMiner" FontSize="29" FontWeight="SemiBold"/>
+                <TextBlock x:Name="GameStatus" TextWrapping="Wrap" Foreground="#415674" Margin="0,4,10,0"/>
+                <TextBlock x:Name="StatusText" Text="Loading dictionaries…" TextWrapping="Wrap" Foreground="#546782" Margin="0,3,10,0"/>
+                <TextBlock x:Name="HistoryError" Visibility="Collapsed" TextWrapping="Wrap" Foreground="#9B342E" Margin="0,3,10,0"/>
+            </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                <Button x:Name="OverlayToggle" Click="Play_Click" Content="Enable in-game lookup" Margin="0,0,8,0"
+                        Background="#DCE9FF" BorderBrush="#8EB3F6" FontWeight="SemiBold"/>
+                <Button Content="Redraw area" Click="Redraw_Click"/>
             </StackPanel>
         </Grid>
 
-        <!-- Main Text Area with History Support -->
-        <ScrollViewer Grid.Row="1" 
-                      x:Name="MainScrollViewer"
-                      VerticalScrollBarVisibility="Hidden" 
-                      HorizontalScrollBarVisibility="Disabled"
-                      PanningMode="VerticalOnly"
-                      CanContentScroll="False"
-                      Margin="5">
+        <TabControl x:Name="MainTabs" Background="White" BorderBrush="#D6DEEB">
+            <TabItem Header="Dialogue history">
+                <Grid Margin="16">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <Grid Margin="0,0,0,12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Orientation="Horizontal">
+                            <Label Target="{Binding ElementName=HistoryFilter}" Content="Filter history" Padding="0,6,8,0"/>
+                            <TextBox x:Name="HistoryFilter" TextChanged="FilterHistory_Changed" MinWidth="155" Padding="6,4"/>
+                        </StackPanel>
+                        <CheckBox Grid.Column="1" x:Name="ChkPause" Content="Pause clipboard" VerticalAlignment="Center"
+                                  Checked="ChkPause_Checked" Unchecked="ChkPause_Checked"/>
+                    </Grid>
 
-            <ItemsControl x:Name="TextContainer" ItemsSource="{Binding History}">
-                <ItemsControl.ItemTemplate>
-                    <DataTemplate>
-                        <!-- Each Sentence (Log Entry) -->
-                        <Border BorderBrush="#22FFFFFF" BorderThickness="0,0,0,1" Margin="0,0,0,8" Padding="0,0,0,4">
-                            <ItemsControl ItemsSource="{Binding Tokens}">
-                                <ItemsControl.ItemsPanel>
-                                    <ItemsPanelTemplate>
-                                        <WrapPanel Orientation="Horizontal" />
-                                    </ItemsPanelTemplate>
-                                </ItemsControl.ItemsPanel>
-                                <ItemsControl.ItemTemplate>
-                                    <DataTemplate>
-                                        <!-- Each Token (Word) -->
-                                        <Button Content="{Binding Surface}" 
-                                                Tag="{Binding}"
-                                                Click="Word_Click"
-                                                Margin="0,0,3,3"
-                                                Padding="3,1"
-                                                BorderThickness="0"
-                                                FontSize="22"
-                                                FontFamily="Yu Gothic UI, Meiryo"
-                                                Cursor="Hand"
-                                                Foreground="White"
-                                                Background="Transparent">
+                    <DockPanel Grid.Row="1" LastChildFill="True" Margin="0,0,0,12">
+                        <Label DockPanel.Dock="Left" Target="{Binding ElementName=SearchText}" Content="Dictionary search" Padding="0,7,10,0"/>
+                        <Button DockPanel.Dock="Right" Content="Look up" Click="Search_Click" Margin="8,0,0,0"/>
+                        <TextBox x:Name="SearchText" Padding="7,5" KeyDown="Search_KeyDown" MaxLength="120"/>
+                    </DockPanel>
 
-                                            <Button.Template>
-                                                <ControlTemplate TargetType="Button">
-                                                    <Grid>
-                                                        <!-- Background Border: Default Transparent -->
-                                                        <Border x:Name="Bd" Background="Transparent" CornerRadius="3" Padding="{TemplateBinding Padding}">
-                                                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                                                        </Border>
+                    <Grid Grid.Row="2">
+                        <TextBlock x:Name="EmptyHistory" Text="Captured dialogue will appear here." Margin="8,12" Foreground="#556782" IsHitTestVisible="False" Panel.ZIndex="1"/>
+                        <ListBox x:Name="HistoryList" SelectionChanged="History_SelectionChanged" BorderBrush="#D6DEEB"
+                                 Background="#F8FAFD" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                 VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling">
+                            <ListBox.ItemContainerStyle>
+                                <Style TargetType="ListBoxItem">
+                                    <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                    <Setter Property="Padding" Value="10,7"/>
+                                </Style>
+                            </ListBox.ItemContainerStyle>
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <StackPanel>
+                                        <TextBlock Foreground="#516783" FontSize="11">
+                                            <Run Text="{Binding CapturedAt.LocalDateTime, StringFormat={}{0:g}, Mode=OneWay}"/>
+                                            <Run Text=" · "/><Run Text="{Binding Source, Mode=OneWay}"/>
+                                        </TextBlock>
+                                        <TextBlock Text="{Binding Text}" TextWrapping="Wrap" FontFamily="Yu Gothic UI, Meiryo" FontSize="16" Margin="0,4,0,0"/>
+                                    </StackPanel>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                    </Grid>
 
-                                                        <!-- JLPT Dotted Underline -->
-                                                        <Rectangle x:Name="Underline" 
-                                                                   VerticalAlignment="Bottom" 
-                                                                   Height="4" 
-                                                                   Margin="1,0,1,-1"
-                                                                   StrokeThickness="3" 
-                                                                   StrokeDashArray="0 3" 
-                                                                   StrokeDashCap="Round"
-                                                                   Visibility="Collapsed"/>
-                                                    </Grid>
-
-                                                    <ControlTemplate.Triggers>
-                                                        <!-- Mouse Over -->
-                                                        <Trigger Property="IsMouseOver" Value="True">
-                                                            <Setter TargetName="Bd" Property="Background" Value="#40FFFFFF"/>
-                                                        </Trigger>
-
-                                                        <!-- Highlight (Expression) -->
-                                                        <DataTrigger Binding="{Binding IsHighlighted}" Value="True">
-                                                            <Setter TargetName="Bd" Property="Background" Value="#66FFB74D"/>
-                                                            <Setter Property="Foreground" Value="White"/>
-                                                        </DataTrigger>
-
-                                                        <!-- JLPT COLORS -->
-                                                        <!-- N5: Blue -->
-                                                        <DataTrigger Binding="{Binding JlptLevel}" Value="5">
-                                                            <Setter TargetName="Underline" Property="Visibility" Value="Visible"/>
-                                                            <Setter TargetName="Underline" Property="Stroke" Value="#29B6F6"/>
-                                                        </DataTrigger>
-
-                                                        <!-- N4: Green -->
-                                                        <DataTrigger Binding="{Binding JlptLevel}" Value="4">
-                                                            <Setter TargetName="Underline" Property="Visibility" Value="Visible"/>
-                                                            <Setter TargetName="Underline" Property="Stroke" Value="#00E676"/>
-                                                        </DataTrigger>
-
-                                                        <!-- N3: Orange -->
-                                                        <DataTrigger Binding="{Binding JlptLevel}" Value="3">
-                                                            <Setter TargetName="Underline" Property="Visibility" Value="Visible"/>
-                                                            <Setter TargetName="Underline" Property="Stroke" Value="#FFAB00"/>
-                                                        </DataTrigger>
-
-                                                        <!-- N2: Pink/Brown -->
-                                                        <DataTrigger Binding="{Binding JlptLevel}" Value="2">
-                                                            <Setter TargetName="Underline" Property="Visibility" Value="Visible"/>
-                                                            <Setter TargetName="Underline" Property="Stroke" Value="#F48FB1"/>
-                                                        </DataTrigger>
-
-                                                        <!-- N1: Red -->
-                                                        <DataTrigger Binding="{Binding JlptLevel}" Value="1">
-                                                            <Setter TargetName="Underline" Property="Visibility" Value="Visible"/>
-                                                            <Setter TargetName="Underline" Property="Stroke" Value="#FF5252"/>
-                                                        </DataTrigger>
-
-                                                        <!-- Master Toggle Override -->
-                                                        <DataTrigger Binding="{Binding ShowJlpt}" Value="False">
-                                                            <Setter TargetName="Underline" Property="Visibility" Value="Collapsed"/>
-                                                        </DataTrigger>
-
-                                                    </ControlTemplate.Triggers>
-                                                </ControlTemplate>
-                                            </Button.Template>
-                                        </Button>
-                                    </DataTemplate>
-                                </ItemsControl.ItemTemplate>
-                            </ItemsControl>
-                        </Border>
-                    </DataTemplate>
-                </ItemsControl.ItemTemplate>
-            </ItemsControl>
-        </ScrollViewer>
-
-        <!-- Dictionary Popup -->
-        <Popup x:Name="DictPopup" StaysOpen="False" Placement="MousePoint" MaxWidth="400" MaxHeight="500" AllowsTransparency="True" PreviewMouseWheel="Popup_PreviewMouseWheel">
-            <Border Background="#1E1E1E" BorderBrush="#444" BorderThickness="1" CornerRadius="5" Padding="10">
-                <Border.Effect>
-                    <DropShadowEffect BlurRadius="10" ShadowDepth="3" Opacity="0.5"/>
-                </Border.Effect>
-                <ScrollViewer x:Name="DictScrollViewer" VerticalScrollBarVisibility="Auto" MaxHeight="450">
-                    <ItemsControl x:Name="PopEntries">
-                        <ItemsControl.ItemTemplate>
-                            <DataTemplate>
-                                <StackPanel Margin="0,0,0,15">
-                                    <!-- Header -->
-                                    <DockPanel LastChildFill="False">
-                                        <TextBlock Text="{Binding Headword}" FontSize="24" FontWeight="Bold" Foreground="#81D4FA" VerticalAlignment="Bottom"/>
-                                        <TextBlock Text="{Binding Reading}" FontSize="16" Foreground="#B0BEC5" Margin="10,0,0,4" VerticalAlignment="Bottom"/>
-
-                                        <Border Background="Green" CornerRadius="3" Margin="10,0,0,4" Visibility="{Binding IsKnown, Converter={StaticResource BoolToVis}}">
-                                            <TextBlock Text="KNOWN" Foreground="White" FontSize="10" Padding="4,1"/>
-                                        </Border>
-
-                                        <Button Content="Add +" Click="AddSpecificEntry_Click" DockPanel.Dock="Right" Padding="8,2" Background="#2E7D32" Foreground="White" BorderThickness="0" Cursor="Hand"/>
-                                    </DockPanel>
-
-                                    <!-- Expression Breakdown -->
-                                    <ItemsControl ItemsSource="{Binding SubTokens}" Margin="0,5,0,5">
-                                        <ItemsControl.ItemsPanel>
-                                            <ItemsPanelTemplate>
-                                                <WrapPanel Orientation="Horizontal"/>
-                                            </ItemsPanelTemplate>
-                                        </ItemsControl.ItemsPanel>
-                                        <ItemsControl.ItemTemplate>
-                                            <DataTemplate>
-                                                <Button Content="{Binding Surface}" 
-                                                        Tag="{Binding}"
-                                                        Click="SubWord_Click"
-                                                        Margin="0,0,5,0" 
-                                                        Background="#33FFFFFF" 
-                                                        Foreground="#E0E0E0"
-                                                        FontSize="12"
-                                                        Padding="6,2"
-                                                        BorderThickness="0"
-                                                        Cursor="Hand">
-                                                    <Button.Template>
-                                                        <ControlTemplate TargetType="Button">
-                                                            <Border Background="{TemplateBinding Background}" CornerRadius="10">
-                                                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" Margin="5,0"/>
-                                                            </Border>
-                                                            <ControlTemplate.Triggers>
-                                                                <Trigger Property="IsMouseOver" Value="True">
-                                                                    <Setter Property="Background" Value="#66FFFFFF"/>
-                                                                    <Setter Property="Foreground" Value="White"/>
-                                                                </Trigger>
-                                                            </ControlTemplate.Triggers>
-                                                        </ControlTemplate>
-                                                    </Button.Template>
-                                                </Button>
-                                            </DataTemplate>
-                                        </ItemsControl.ItemTemplate>
-                                    </ItemsControl>
-
-                                    <RichTextBox local:RichTextBoxHelper.Document="{Binding DefinitionDocument}" 
-                                                 IsReadOnly="True" Background="Transparent" BorderThickness="0" Foreground="#E0E0E0" Margin="0,5,0,0"/>
-                                </StackPanel>
-                            </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                    </ItemsControl>
-                </ScrollViewer>
-            </Border>
-        </Popup>
-
-    </Grid>
+                    <Border Grid.Row="3" x:Name="HistoryDetail" Visibility="Collapsed" Background="#EDF3FD" CornerRadius="6"
+                            Padding="9" Margin="0,10,0,0">
+                        <DockPanel>
+                            <Button DockPanel.Dock="Right" Content="Copy line" Click="CopyHistory_Click" VerticalAlignment="Top"/>
+                            <ScrollViewer VerticalScrollBarVisibility="Auto" MaxHeight="105">
+                                <ItemsControl x:Name="HistoryWords">
+                                    <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Button Content="{Binding Surface}" IsEnabled="{Binding IsWord}" Click="Word_Click"
+                                                    FontFamily="Yu Gothic UI, Meiryo" FontSize="18" Padding="4,1" Margin="0,0,4,3">
+                                                <Button.Style>
+                                                    <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding IsHighlighted}" Value="True">
+                                                                <Setter Property="Background" Value="#C2DBFF"/>
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </Button.Style>
+                                            </Button>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </ScrollViewer>
+                        </DockPanel>
+                    </Border>
+                </Grid>
+            </TabItem>
+            <TabItem x:Name="SettingsTab" Header="Settings"/>
+        </TabControl>
+    </DockPanel>
 </Window>

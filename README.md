@@ -1,99 +1,74 @@
 # VNTextMiner
 
-Ever get annoyed having to constantly switch between your game and a browser just to look up a word? You're deep in a Visual Novel, you hit a Kanji you don't know. You Alt-Tab out to find it, add it to anki, tab back in, and your immersion is gone.
+Read Japanese visual novels with a dictionary on the game screen. Click a word in the dialogue to see its reading, meanings, conjugation, and JLPT level. Save vocabulary to Anki with the original sentence and a screenshot from the scene.
 
-**VNTextMiner** solves this. It is a streamlined, standalone overlay tool designed specifically for Japanese learners. It sits transparently over your game, monitors your clipboard (via Textractor, Game2Text, or OCR), and provides a modern, **Yomitan-style popup** right on top of the action.
+[Download VNTextMiner for Windows](https://github.com/GooseLander07/VNTextMiner/releases/latest)
 
-![License](https://img.shields.io/badge/license-MIT-green)
-![Platform](https://img.shields.io/badge/platform-Windows-blue)
-![.NET](https://img.shields.io/badge/.NET-8.0-purple)
+## Install
 
-## ✨ Features
+1. In the latest release, download **VNTextMiner-win-x64.zip** from **Assets**.
+2. Extract the entire ZIP to a folder you can write to, then open **OverlayApp.exe** from that folder.
+3. On first launch, choose your in-game shortcuts and give VNTextMiner time to build its local dictionary index.
 
-*   **Universal Clipboard Monitoring:** Works with Textractor, Game2Text, OCR, or just simple Copy+Paste.
-*   **🧠 Smart Anki Integration:**
-    *   **Duplicate Detection:** Dictionary headwords turn **Green** if the word is already in your Anki deck.
-    *   **Context Aware:** Prevents accidental duplicates while allowing heteronyms (same Kanji, different reading).
-*   **📸 Auto-Screenshots:**
-    *   Automatically captures the game window when you mine a card.
-    *   **Smart Compression:** Resizes and compresses images to prevent Anki freezing or database bloat.
-*   **Yomitan-Style Popup:** 
-    *   **Lazy Loading:** Instant popup rendering with zero lag.
-    *   **Rich Data:** Pitch accent, frequency data, and stacked Furigana.
-    *   **Clean Formatting:** Exports HTML-styled lists and badges to Anki (looks just like Yomitan).
-*   **Overlay Features:**
-    *   **Transparency Slider:** Blend the overlay seamlessly into your game.
-    *   **Click-Through Toggle:** Hide the UI when reading, show it when mining.
-    *   **Modern UI:** KonoSuba-inspired aesthetic with dark mode support and custom scrollbars.
+The Windows x64 bundle includes the .NET runtime, Japanese OCR models, and Jitendex. OCR and dictionary lookups run offline. Anki is optional.
 
-## 🛠 Prerequisites
+To upgrade, close VNTextMiner and extract the new release to a fresh folder. Your settings, saved game profiles, and OCR history are stored separately in `%LOCALAPPDATA%\VNTextMiner`.
 
-1.  **[Anki](https://apps.ankiweb.net/):** With the **[AnkiConnect](https://ankiweb.net/shared/info/2055492159)** add-on installed.
-2.  **.NET 8.0 Desktop Runtime:** [Download Here](https://dotnet.microsoft.com/download/dotnet/8.0).
-3.  **Textractor:** [Necessary for game hooking](https://github.com/Artikash/Textractor)
+## Set up a game
 
-## 🚀 Installation
+1. Run the game in **windowed** or **borderless windowed** mode.
+2. Open **Settings → Game and shortcuts** and select the game under **Game window**. Use **Refresh** if you opened the game after VNTextMiner.
+3. Select **Redraw dialogue area** and drag a box around the text. Leave a little space below the lowest line for underlines.
+4. Hover over a word and click it. Scroll through the popup for alternate readings and meanings. Click outside the popup or use **×** to close it.
 
-1.  Open your **Start Menu**, type `PowerShell`, and press Enter.
-2.  Paste the following command and press Enter:
+With VNTextMiner running, returning to a saved game restores its dialogue area and freeze preference. The app uses the area you selected for that game.
 
-```powershell
-irm https://raw.githubusercontent.com/GooseLander07/VNTextMiner/main/setup.ps1 | iex
-```
+### Shortcuts
 
-### Option 2: Manual Install
-1.  Go to the [Releases Page](https://github.com/GooseLander/VNTextMiner/releases).
-2.  Download `VNTextMiner_v1.1.zip`, `jitendex.zip`, and `mecab-dic.zip`.
-3.  Extract the App to a folder.
-4.  Place `jitendex.zip` next to `OverlayApp.exe`.
-5.  Extract `mecab-dic.zip` into a folder named `dic/` next to the exe.
-6.  Run `OverlayApp.exe`.
+| Default shortcut | Action |
+| --- | --- |
+| **Ctrl+Alt+F8** | Toggle in-game lookup. Turning it off returns you to VNTextMiner and pauses automatic activation. |
+| **Ctrl+Alt+F9** | Redraw the dialogue area. |
+| **Ctrl+Alt+F10** | Freeze the current OCR results or resume scanning. |
 
-## 🎮 Usage
+Change shortcuts in **Settings → Game and shortcuts**. For animated dialogue boxes, enable **Freeze after finding dialogue**. VNTextMiner holds the words in place once the reading stabilizes. Advance the game and use the freeze shortcut to capture the next line.
 
-1.  **Open VNTextMiner.**
-2.  **Configure:** Open settings (⚙️) and set your Anki Deck/Model names.
-3.  **Start your Game/VN:** Use [Textractor](https://github.com/Artikash/Textractor) to hook the game.
-4.  VNTextMiner will automatically detect new text, analyze it, and display it.
-5.  **Click a word:**
-    *   If the word turns **Green**, you already know it!
-    *   If not, click **"Add +"** to mine it with screenshot and context.
+## Dictionary and history
 
-## 🗺 Roadmap & Milestones
+- **Look up inflected words.** The popup shows the dictionary form and recognized conjugation. Entries with the same spelling and reading share a heading, with distinct meanings underneath.
+- **See JLPT level at a glance.** Underlines can appear on hover or stay visible. N5 is blue, N4 green, N3 yellow, N2 orange, N1 red, and unlisted words grey. Levels come from vocabulary study lists.
+- **Revisit a scene.** Use **Dialogue history** to filter captures, look up their words, or copy a line. OCR history and game screenshots are stored locally. **Pause clipboard** controls whether copied text appears in the app.
+- **Search directly.** Use **Dictionary search** to look up a word from any source. The dictionary settings control theme, width, definition text size, examples, and source dialogue.
 
-We are actively working to improve VNTextMiner. PRs are welcome!
+## Mine vocabulary with Anki
 
-- [x] **📸 Auto-Screenshot:** Capture game context automatically on mine.
-- [x] **🧠 Smart Anki:** Visual indicators for words you already know.
-- [x] **Settings Persistence:** Save window position, opacity, and deck names between sessions.
-- [x] **Theme Support:** Dark/Light mode and custom CSS for the popup.
-- [x] **Performance:** Instant lookups via lazy loading and threading fixes.
-- [x] **UI Polish:** Custom app icon, responsive scrollbars, and clean typography.
-- [ ] **🎙️ Audio Replay:** Record the last 10s of game audio for Anki cards.
-- [ ] **Audio Mining:** Support for capturing system audio when mining a card.
-- [ ] **Multiple Dictionaries:** Support for JMdict, Kanjidic, and EPWING imports.
-- [ ] **Auto-Updater:** Built-in check for new releases.
-- [ ] **Built-in OCR:** Mine text from games that can't be hooked.
+1. Install [Anki](https://apps.ankiweb.net/). In Anki, open **Tools → Add-ons → Get Add-ons** and enter `2055492159` for [AnkiConnect](https://ankiweb.net/shared/info/2055492159). Restart Anki and leave it open.
+2. In VNTextMiner, open **Settings → Anki**, select **Refresh Anki**, and choose your deck.
+3. Look up a word in a game capture and select **Preview Anki card**. Review the reading, meaning, and source sentence, then save the card.
 
-## 🤝 Contributing
+VNTextMiner creates its **VNTextMiner Vocabulary** note type when you first save with it. The front shows the headword. The back includes the reading, a short definition, the highlighted game sentence, and the screenshot. You can choose another note type per deck and map its fields in Settings. Existing cards are marked **In Anki** when AnkiConnect can match them.
 
-1.  Fork the Project
-2.  Create your Feature Branch (`git checkout -b feature/NewFeature`)
-3.  Commit your Changes (`git commit -m 'Add NewFeature'`)
-4.  Push to the Branch (`git push origin feature/NewFeature`)
-5.  Open a Pull Request
+## Troubleshooting
 
-## 📄 License
+| Issue | What to check |
+| --- | --- |
+| The overlay is missing or offset | Confirm the selected game is in the foreground and in windowed or borderless mode. Redraw the region after changing the game’s layout or UI scale. |
+| Text is misread or split | Tighten the region around the dialogue and exclude animated icons where possible. Extremely stylized text can still cause OCR errors. |
+| A shortcut does nothing | Check **Change shortcuts** for conflicts. The overlay toggle also pauses automatic activation until you turn it back on. |
+| Bundled OCR cannot start | Re-extract the full bundle. Windows Japanese OCR is available as a fallback when its language pack is installed. [Windows OCR setup](https://learn.microsoft.com/windows/powertoys/text-extractor#supported-languages) |
+| Anki status is unavailable | Open Anki, confirm AnkiConnect is enabled, then select **Retry** in the popup or **Refresh Anki** in Settings. |
 
-Distributed under the MIT License. See `LICENSE` for more information.
+## Build from source
 
-## ⚖️ Legal & Attribution
+Use the .NET 10 SDK on Windows. Build the solution with `dotnet build VNTextMiner.sln -c Release`. For source builds, add the original Yomitan-format Jitendex archive as `jitendex.zip` next to the executable. Optional data includes MeCab IPADIC in `dic/ipadic`, a JLPT pack as `jlpt.zip`, and Yomitan metadata packs in `dictionaries/`.
 
-**VNTextMiner** software is MIT Licensed.
+To create the self-contained release ZIP, run `./publish-portable.ps1 -DataDirectory <dictionary-folder>` with the appropriate Visual Studio x64 redistributable files available. The data directory must contain `jitendex.zip`. The script also packages `jlpt.zip` and licensed IPADIC data when supplied.
 
-**Dictionary Data:**
-This software utilizes dictionary data from [Jitendex](https://jitendex.org/), which is based on **JMdict/EDICT**.
-*   JMdict/EDICT files are the property of the [Electronic Dictionary Research and Development Group](http://www.edrdg.org/), and are used in conformance with the Group's licence (CC BY-SA 3.0).
+## License and credits
 
-**MeCab:**
-Includes [MeCab](https://taku910.github.io/mecab/) and [UniDic](https://clrd.ninjal.ac.jp/unidic/) data.
+VNTextMiner is distributed under the [MIT License](LICENSE).
+
+- **Jitendex** by Stephen Kraus is distributed under CC BY-SA 4.0. Its archive includes attribution for JMdict, Tatoeba, and other upstream material. [Jitendex licensing](https://jitendex.org/pages/legal.html)
+- **PaddleOCR** model weights and recognition character data are distributed under Apache 2.0. [Model sources and checksums](OverlayApp/OcrModels/NOTICE.md)
+- **MeCab IPADIC** includes its copyright and redistribution terms in the bundled `COPYING` and `AUTHORS` files. [MeCab](https://taku910.github.io/mecab/)
+- **JLPT vocabulary data** comes from Stephen Kraus’s conversion of Jonathan Waller’s vocabulary lists. [Yomitan JLPT vocabulary pack](https://github.com/stephenmk/yomitan-jlpt-vocab)

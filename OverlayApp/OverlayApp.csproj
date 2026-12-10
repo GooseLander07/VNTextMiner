@@ -2,20 +2,25 @@
 
 	<PropertyGroup>
 		<OutputType>WinExe</OutputType>
-		<TargetFramework>net8.0-windows</TargetFramework>
+		<Version>1.3.0</Version>
+		<TargetFramework Condition="'$(PortableRelease)' != 'true'">net8.0-windows10.0.19041.0</TargetFramework>
+		<TargetFramework Condition="'$(PortableRelease)' == 'true'">net10.0-windows10.0.19041.0</TargetFramework>
 		<Nullable>enable</Nullable>
 		<UseWPF>true</UseWPF>
 		<HighDpiMode>PerMonitorV2</HighDpiMode>
 		<UseWindowsForms>true</UseWindowsForms>
 		<ApplicationIcon>Logo.ico</ApplicationIcon>
+		<ApplicationManifest>app.manifest</ApplicationManifest>
 
 	</PropertyGroup>
 
 	<ItemGroup>
 		<PackageReference Include="LibNMeCab" Version="0.10.2" />
 		<PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.0" />
+		<PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.32.0" GeneratePathProperty="true" />
 		<PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
-		<PackageReference Include="System.Drawing.Common" Version="10.0.0" />
+		<PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="3.0.5" />
+		<PackageReference Include="System.Drawing.Common" Version="10.0.0" Condition="'$(PortableRelease)' != 'true'" />
 	</ItemGroup>
 
 	<ItemGroup>
@@ -27,6 +32,16 @@
 		<None Update="jitendex.zip">
 			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
 		</None>
+		<None Update="jlpt.csv" CopyToOutputDirectory="PreserveNewest" />
+		<None Update="jlpt-overrides.csv; jlpt.zip; dictionaries\*.zip" CopyToOutputDirectory="PreserveNewest" />
+		<None Update="OcrModels\**\*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+	</ItemGroup>
+
+	<ItemGroup Condition="'$(PkgMicrosoft_ML_OnnxRuntime)' != ''">
+		<None Include="$(PkgMicrosoft_ML_OnnxRuntime)\LICENSE" Link="Licenses\ONNXRuntime\LICENSE.txt"
+		      CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+		<None Include="$(PkgMicrosoft_ML_OnnxRuntime)\ThirdPartyNotices.txt" Link="Licenses\ONNXRuntime\ThirdPartyNotices.txt"
+		      CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
 	</ItemGroup>
 
 </Project>
